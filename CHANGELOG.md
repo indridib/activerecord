@@ -5,6 +5,11 @@
 ### Added
 
 - **Relationships between typed models** (`<activerecord/relations.h>`): `belongs_to`, `has_many`, `has_one` and `build`, named by the foreign-key member and following Rails' and PHP ActiveRecord's behavior. `has_many` returns a chainable `query<Child>`. `preload` loads the parents of many children in one query per 1000 ids, as a map keyed by primary key; `preload_children` loads the children of many parents the same way, as a map from parent id to children. Nothing is cached on the model. See [Relationships](docs/models.md#relationships).
+- **Lifecycle callbacks on typed models:** a typed model can declare `before_validation`, `after_validation`, `before_save`, `after_save`, `before_create`, `after_create`, `before_update`, `after_update`, `before_destroy` and `after_destroy` as public member functions. `save()`, `destroy()` and `is_valid()` call them in Rails' order; a `before_*` hook that returns `false` cancels with no SQL, and changes a `before_*` hook makes are saved. Hooks are found at compile time, so a model without them is unchanged, and a hook with the wrong signature does not compile. `ar::has_hook<T, ar::hook::before_save>` checks that a hook is found. See [Callbacks](docs/models.md#callbacks).
+
+### Changed
+
+- `typed_model<T>::save()` on a read-only record now throws `ex::readonly` before validating, so a read-only record that is also invalid throws instead of returning `false`. No callback runs for a read-only record's `save()` or `destroy()`.
 
 ### Documentation
 

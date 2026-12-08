@@ -11,6 +11,7 @@
 #pragma once
 
 #include <activerecord/attribute.h>
+#include <activerecord/hooks.h>
 #include <activerecord/model.h>
 #include <activerecord/validations.h>
 #include <concepts>
@@ -334,27 +335,66 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 	typed_model() : model(st_table_name(), st_primary_key()) { this->set_record_tracking_policy(TrackRecordMetadata); }
 
 	/**
-	 * Saves the record. Throws ex::readonly for a persisted record whose primary key was not loaded
-	 * (e.g. queried with select() without it), since its row cannot be identified.
+	 * Saves the record, running T's lifecycle hooks; a before_* hook returning false cancels with no SQL.
+	 * Throws ex::readonly, before any hook, for a read-only record and for a persisted record whose primary key
+	 * was not loaded (e.g. queried with select() without it), since its row cannot be identified.
 	 */
 	bool save(bool should_validate = true) {
+		verify_not_readonly("save");
 		if (!new_record_ && !attributes_.contains(std::string(get_primary_key()))) {
 			throw ex::readonly("Persisted {} cannot be saved without its primary key \"{}\"", table_name(),
 							   get_primary_key());
 		}
-		sync_to_attributes();
 		if (should_validate && !run_validations()) {
 			return false;
 		}
-		const bool saved{ model::save(false) };
-		if (saved) {
-			// Pull adapter/model-managed values (e.g. insert id, timestamps, version)
-			// back into typed members, then refresh snapshot.
-			sync_from_attributes();
+		const bool creating{ new_record_ };
+		if (!run_hook<hook::before_save>()) {
+			return false;
 		}
-		return saved;
+		if (creating ? !run_hook<hook::before_create>() : !run_hook<hook::before_update>()) {
+			return false;
+		}
+		sync_to_attributes();
+		if (!model::save(false)) {
+			return false;
+		}
+		// Pull adapter/model-managed values (e.g. insert id, timestamps, version) back into typed members
+		sync_from_attributes();
+		if (creating) {
+			run_hook<hook::after_create>();
+		} else {
+			run_hook<hook::after_update>();
+		}
+		run_hook<hook::after_save>();
+		return true;
 	}
 
+	/**
+	 * Deletes the record, running before_destroy (false cancels) and after_destroy. Returns false for a new record.
+	 * The base checks run first, before any hook: read-only, no primary key name, primary key not loaded.
+	 */
+	bool destroy() {
+		verify_not_readonly("destroy");
+		if (new_record_) {
+			return false;
+		}
+		if (get_primary_key().empty()) {
+			throw ex::activerecord("Unable to delete, no primary key defined for {}", table_name());
+		}
+		// Throws ex::attribute_not_found when the primary key was not loaded
+		static_cast<void>(get(get_primary_key()));
+		if (!run_hook<hook::before_destroy>()) {
+			return false;
+		}
+		if (!model::destroy()) {
+			return false;
+		}
+		run_hook<hook::after_destroy>();
+		return true;
+	}
+
+	/** Runs the validation hooks and rules; also on a read-only record, since nothing is written. */
 	bool is_valid() { return run_validations(); }
 
 	bool is_invalid() { return !run_validations(); }
@@ -419,18 +459,22 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 			T::columns());
 	}
 
+	/** Errors are cleared once, here; errors a validation hook adds make the record invalid. */
 	bool run_validations() {
-		sync_to_attributes();
 		this->clear_errors();
-		if constexpr (requires { T::validations(); }) {
-			auto& self = static_cast<T&>(*this);
-			auto validation_rules = T::validations();
-			detail::run_validation_rules(self, this->mutable_errors(), validation_rules);
-			return !this->has_errors();
-		} else {
-			return true;
+		if (!run_hook<hook::before_validation>()) {
+			return false;
 		}
+		sync_to_attributes();
+		if constexpr (requires { T::validations(); }) {
+			auto validation_rules = T::validations();
+			detail::run_validation_rules(static_cast<T&>(*this), this->mutable_errors(), validation_rules);
+		}
+		run_hook<hook::after_validation>();
+		return !this->has_errors();
 	}
+
+	template <class H> bool run_hook() { return detail::run_hook<H>(static_cast<T&>(*this)); }
 
 	attribute_map snapshot_{};
 };

@@ -48,6 +48,7 @@ add_executable(unit_tests
   unit/parse_number_test.cpp
   unit/ddl_test.cpp
   unit/relations_test.cpp
+  unit/callbacks_test.cpp
 )
 
 target_link_libraries(unit_tests PRIVATE
@@ -78,6 +79,7 @@ if(AR_SQLITE OR AR_MYSQL OR AR_POSTGRES OR AR_MSSQL)
     integration/datetime_integration_test.cpp
     integration/ddl_integration_test.cpp
     integration/relations_integration_test.cpp
+    integration/callbacks_integration_test.cpp
   )
 
   # SQLite-specific adapter tests

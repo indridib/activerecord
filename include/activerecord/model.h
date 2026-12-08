@@ -541,16 +541,6 @@ class model {
 		track_record_metadata_ = track_record_metadata;
 	}
 
-	// NOTE: hooks to add functionality
-	//	before_create
-	//	after_create
-	//	before_update
-	//	after_update
-	//	before_destroy
-	//	after_destroy
-	//	before_validation
-	//	after_validation
-
 	/**
 	 * Issue an UPDATE SQL statement for this model's dirty attributes.
 	 *

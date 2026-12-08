@@ -13,8 +13,12 @@
 #include <activerecord/model.h>
 #include <array>
 #include <gtest/gtest.h>
+#include <type_traits>
 
 namespace ar {
+
+// No vtable pointer: lifecycle hooks are typed_model-only and found at compile time
+static_assert(!std::is_polymorphic_v<model>);
 
 namespace {
 // Minimal connection so model construction can resolve "default"; no queries are executed

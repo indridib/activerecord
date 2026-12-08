@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: MIT
 // See file LICENSE for details
 //
-// Demonstrates typed_model<T> with mixed field types and relationships on SQLite in-memory DB.
+// Demonstrates typed_model<T> with mixed field types, relationships and a callback on SQLite in-memory DB.
 // Change the connection setup in main() to use another adapter.
 //
 
@@ -16,6 +16,7 @@
 #include <activerecord/schema.h>
 #include <activerecord/sql_builder.h>
 #include <activerecord/typed_model.h>
+#include <cctype>
 #include <cstdint>
 #include <iostream>
 #include <optional>
@@ -32,6 +33,13 @@ struct Owner : ar::typed_model<Owner> {
 	std::string name{};
 
 	static constexpr auto columns() { return ar::columns(ar::col<&Owner::id>("id"), ar::col<&Owner::name>("name")); }
+
+	// A lifecycle callback: runs before every save, and its change is saved
+	void before_save() {
+		if (!name.empty()) {
+			name[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(name[0])));
+		}
+	}
 
 	ar::query<Account> accounts() const; // defined after Account: the body needs Account complete
 };
@@ -120,7 +128,7 @@ int main() {
 
 		// Relationships: named by the foreign-key member
 		Owner owner;
-		owner.name = "Ragnar";
+		owner.name = "ragnar"; // before_save() capitalizes it
 		owner.save();
 		updated.owner_id = owner.id;
 		updated.save();

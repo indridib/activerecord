@@ -26,6 +26,7 @@ The library offers two model styles: a classic dynamic model with string-based a
 - **Typed model validations** — declarative rules with per-attribute error collection
 - **Table creation** — `create_table<T>()` builds the table from a typed model, with column types, defaults, indexes and foreign keys
 - **Relationships** — `belongs_to`, `has_many`, `has_one` and `build` between typed models, following their foreign keys; `preload` and `preload_children` load the related records of many records with one query per 1000 ids
+- **Lifecycle callbacks** — `before_save`, `after_create`, `before_destroy` and seven more, as plain member functions of a typed model; a `before_*` hook can cancel, and models without hooks pay nothing
 - **Transactions** — an RAII `ar::transaction` that rolls back unless committed, on every adapter
 - **Cross-platform** — Windows (MSVC, static linking), Linux (GCC, Clang)
 - **Comprehensive test suite** — unit and integration tests via GoogleTest
@@ -227,8 +228,6 @@ Following Active Record conventions:
 | **Foreign key** | `{singular_table}_id` | `item_id`, `order_id` |
 
 ## Roadmap
-
-- **Lifecycle callbacks:** `before_save`, `after_create`, `before_destroy` and the rest, on typed models, with no cost for models that do not use them.
 
 - **Validation:** uniqueness checks, validation contexts (`on_create`/`on_update`), and richer custom validators.
 

@@ -381,6 +381,55 @@ for (const Author& author : authors) {
 - **Queries:** same chunking and no-SQL rules as `preload`. No persisted parents means no query and no connection.
 - **All children:** every child is loaded. To filter, order or limit them, use `has_many` per parent instead.
 
+### Callbacks
+
+A typed model reacts to its own lifecycle through public member functions with fixed names. `save()`, `destroy()` and `is_valid()` call the ones the model has; there is nothing to register:
+
+```cpp
+struct Post : ar::typed_model<Post> {
+    static constexpr auto table_name{ "posts" };
+    static constexpr auto primary_key{ "id" };
+    std::int64_t id{};
+    std::string title{};
+    std::string slug{};
+    bool locked{ false };
+    static constexpr auto columns() {
+        return ar::columns(ar::col<&Post::id>("id"), ar::col<&Post::title>("title"),
+                           ar::col<&Post::slug>("slug"), ar::col<&Post::locked>("locked"));
+    }
+
+    void before_save() { slug = slugify(title); }  // the change is saved
+    bool before_destroy() { return !locked; }      // false cancels destroy()
+    void after_create() { audit("created", id); }  // sees the new id
+};
+```
+
+| Hook | Returns | When |
+|---|---|---|
+| `before_validation`, `after_validation` | before: `void` or `bool`; after: `void` | `save()` (unless `save(false)`), `is_valid()`, `is_invalid()` |
+| `before_save`, `after_save` | before: `void` or `bool`; after: `void` | every `save()` |
+| `before_create`, `after_create` | before: `void` or `bool`; after: `void` | `save()` of a new record |
+| `before_update`, `after_update` | before: `void` or `bool`; after: `void` | `save()` of a persisted record |
+| `before_destroy`, `after_destroy` | before: `void` or `bool`; after: `void` | `destroy()` of a persisted record |
+
+- **Order of `save()`:** `before_validation`, the validations, `after_validation`, `before_save`, `before_create` or `before_update`, the SQL, `after_create` or `after_update`, `after_save`. This is Rails' order. PHP ActiveRecord runs `after_save` before `after_create` / `after_update`.
+- **`after_validation`** runs even when the record is invalid; the save hooks then do not run.
+- **Cancelling:** a `before_*` hook that returns `false` stops the operation. `save()`, `destroy()` or `is_valid()` returns `false` and no SQL is sent. A cancel adds no error by itself.
+- **Errors:** any hook may add one with `mutable_errors().add("title", "is taken")`. An error added in `before_validation` or `after_validation` makes the record invalid.
+- **Which functions count:** a public, non-static member function that takes no arguments, `const` or not, `noexcept` or not, possibly inherited.
+  - **Compile errors:** a public member with a hook's name but the wrong shape does not compile: arguments, a ref-qualifier, the wrong return type, `static`, or a data member.
+  - **Silently ignored:** a misspelled name, a private or protected hook (a `friend` declaration does not change this), and an overload set with no zero-argument version.
+  - **Checking:** to be sure a hook is called, assert it: `static_assert(ar::has_hook<Post, ar::hook::before_save>);`.
+- **No-op saves:** saving an unchanged record runs the save and update hooks but sends no SQL. A `before_save` or `before_update` hook that changes a member makes that save write it.
+- **Changes in after hooks** are not saved by the current save; the next `save()` writes them.
+- **Read-only records:** `save()` and `destroy()` throw `ex::readonly` before any hook runs. `is_valid()` still runs the validation hooks, since it writes nothing.
+- **`destroy()`:** a new record returns `false` without hooks. The existing checks (read-only, primary key loaded) also come before `before_destroy`.
+- **Exceptions:** an exception from a hook propagates out of `save()`, `destroy()` or `is_valid()`.
+  - From a validation or `before_*` hook, nothing was written. Neither was anything from `after_update` or `after_save` after a no-op save.
+  - From `after_create`, `after_update` or `after_save` after a save that wrote, or from `after_destroy`, the INSERT, UPDATE or DELETE has already run. Outside a [transaction](#transactions) it stays. Inside a transaction that does not commit, the database rolls it back, but the C++ object is not restored: after an insert it keeps its new id and is no longer a new record, after an update it keeps its new `updated_at` and `version`, and after a destroy it is a new record again. Reload or discard such objects.
+- **Typed calls only:** hooks run when `save()` / `destroy()` are called on the typed model. A call through a `model&` skips them, as it skips validations. The classic `ar::model` has no callbacks.
+- **No cost when unused:** hooks are found at compile time. A model without them sends the same SQL as before, and hooks add no data members, vtable or runtime check.
+
 ### Disabling Record Tracking
 
 By default, `typed_model<T>` manages `created_at`, `updated_at`, and `version` columns if they exist. To disable:
@@ -466,7 +515,7 @@ user.save();     // throws ex::readonly
 user.destroy();  // throws ex::readonly
 ```
 
-Check the flag with `user.is_readonly()`.
+Check the flag with `user.is_readonly()`. On a typed model, the check comes before any [callback](#callbacks).
 
 ---
 
