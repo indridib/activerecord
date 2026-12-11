@@ -77,6 +77,44 @@ ctest --test-dir build -C Release --output-on-failure
 
 SQLite3 installs via the `vcpkg.json` manifest; GoogleTest is downloaded by CMake when tests are enabled.
 
+## Installing with vcpkg
+
+To use the library in your own project, install it with vcpkg through the overlay port in [ports/activerecord](ports/activerecord). The port is not in the official vcpkg registry yet. Take `ports/` from the `main` branch: it names the latest release, while the port inside a release tag still names the release before it.
+
+```bash
+git clone https://github.com/indridib/activerecord.git    # only ports/ is used
+
+# Windows (MSVC)
+vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports --triplet x64-windows-static
+# Linux
+vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports
+```
+
+In manifest mode, add `activerecord` to your `vcpkg.json` (for example `{ "name": "activerecord", "features": ["mysql"] }`) and list the port directory in `vcpkg-configuration.json`:
+
+```json
+{ "overlay-ports": [ "../activerecord/ports" ] }
+```
+
+Then in CMake:
+
+```cmake
+find_package(activerecord CONFIG REQUIRED)
+target_link_libraries(app PRIVATE activerecord::activerecord)
+```
+
+| Feature | Adapter | Platforms |
+|---------|---------|-----------|
+| `sqlite` (default) | SQLite | Windows, Linux |
+| `mysql` | MySQL (`libmysql`) | Windows, Linux |
+| `postgresql` | PostgreSQL (`libpq`) | Windows, Linux |
+| `mssql` | MS-SQL Server (system ODBC) | Windows |
+
+- The library is always built static. Supported triplets: `x64-windows-static`, `x64-windows` and `x64-linux`.
+- With MSVC, your project's runtime must match the triplet. For `x64-windows-static` set `CMAKE_MSVC_RUNTIME_LIBRARY` to `MultiThreaded$<$<CONFIG:Debug>:Debug>` before your first target; `x64-windows` uses CMake's default (`/MD`).
+- vcpkg builds with the newest Visual Studio it finds, and your project must link with a toolset at least that new. If a newer Visual Studio is installed next to VS 2022, either build your project with it, or set the environment variable `VCPKG_VISUAL_STUDIO_PATH` to the VS 2022 installation before `vcpkg install`.
+- On Linux, vcpkg builds with the default `c++`, which must be GCC 14+ or Clang 18+. Otherwise set `CXX`, for example `CXX=g++-14`.
+
 ## Database Adapters
 
 | Adapter | Backend | Default |
@@ -233,9 +271,11 @@ Following Active Record conventions:
 
 - **Migrations:** versioned schema changes and `ALTER TABLE` on top of the table creation in 0.10.0.
 
-- **Package managers:** install with vcpkg: an overlay port first, then the project's own registry, then the official vcpkg registry. Conan support may follow later.
+- **Package managers:** after the vcpkg overlay port, the official vcpkg registry after 1.0. Conan support may follow later.
 
 - **Indexed storage:** migrate internal storage from `std::map<string, attribute>` to `std::vector<attribute>` with a shared column index, reducing per-instance memory and enabling bitset-based dirty tracking.
+
+- **Thread-safe transactions:** `ar::transaction` works on the shared connection, so another thread's queries on that connection run inside the same transaction and are committed or rolled back with it. Give each thread its own connection, or tie a transaction to the thread that started it.
 
 - **After 1.0, if worthwhile — reflection:** a `reflected_model<T>` that discovers struct members by itself, so most of the `columns()` mapping goes away. This would wait for C++26 reflection on all supported compilers, and happen only if users need it. `typed_model<T>` with `columns()` stays the supported model.
 

@@ -16,6 +16,7 @@ This implements the project rule "We don't like warnings in our compiled code" (
 | 6 | MySQL + PostgreSQL adapter runs | WSL / Linux | Adapter tests ran against the real servers; only documented waivers skipped |
 | 7 | MS-SQL (MSVC Release + Debug) | Windows | Builds (warnings are errors), `ctest` 100%, MS-SQL tests ran; only documented waivers skipped |
 | 8 | Installed package | WSL / Linux and Windows | `find_package(activerecord)` works from an install: the in-repo consumer configures, builds (warnings are errors) and runs; the config requires only the enabled adapters' packages |
+| 9 | vcpkg overlay port | WSL / Linux and Windows | `vcpkg install` through [ports/activerecord](../ports/activerecord) succeeds with no warning line on every row of the matrix, from this checkout and from the release tag; the consumer builds and runs against each install in Release and Debug |
 
 Checks 2-5 build with the MySQL and PostgreSQL adapters enabled, so they need the WSL database servers below. SQLite is always on. Do not run the Windows and WSL checks at the same time: both use the repo's `vcpkg/`, which allows one install at a time (the second waits on `vcpkg/.vcpkg-root`).
 
@@ -77,6 +78,13 @@ build.bat Debug
 ```
 
 Debug matters: MSVC reports some warnings (e.g. C4702 unreachable code) only in Debug.
+
+The build must keep the static runtime. In a Developer PowerShell, each library must name only its own static CRT:
+
+```powershell
+dumpbin /directives build\src\Release\activerecord.lib | Select-String "DEFAULTLIB:`"?(LIBCMT|MSVCRT)" | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique   # LIBCMT only
+dumpbin /directives build\src\Debug\activerecordd.lib  | Select-String "DEFAULTLIB:`"?(LIBCMT|MSVCRT)" | ForEach-Object { $_.Line.Trim() } | Sort-Object -Unique   # LIBCMTD only
+```
 
 ### Shared WSL setup (checks 2-6)
 
@@ -245,6 +253,52 @@ foreach ($variant in "sqlite", "mssql") {
 ```
 
 The library is static and links the database client libraries privately, so the installed `activerecord-config.cmake` calls `find_dependency()` for exactly the packages the build used (recorded in `src/CMakeLists.txt` with `ar_package_dependency()`, including the `FindSQLite3` and caller-supplied `FindMySQL` fallbacks). On Windows a consumer must use the same static runtime (`CMAKE_MSVC_RUNTIME_LIBRARY` `MultiThreaded$<$<CONFIG:Debug>:Debug>`) and the `x64-windows-static` triplet. Debug builds are named `activerecordd` (`DEBUG_POSTFIX`), so Release and Debug installs can share one prefix.
+
+### 9. vcpkg overlay port
+
+[tools/check_vcpkg_port.py](../tools/check_vcpkg_port.py) installs `activerecord` through the port with the repo's `vcpkg` (classic mode), then builds the in-repo consumer against each install, as a user of the port would. It has two variants:
+
+- `local` builds the port from this checkout. It copies the port and replaces its one `vcpkg_from_github(...)` call with `set(SOURCE_PATH <repo>)`, then checks that the build's `CMAKE_HOME_DIRECTORY` is the repo.
+- `tag` builds the unmodified port. It downloads the release archive named in `ports/activerecord/vcpkg.json`, checks the archive's SHA512, and builds from the extracted archive. `--hash-probe` also requires a copy of the port with a corrupted SHA512 to fail with a hash mismatch: run it whenever the hash changes.
+
+| Variant | Platform | Rows (triplet `[features]`) |
+|---------|----------|-----------------------------|
+| `local` | Windows | `x64-windows-static [sqlite]`, `[sqlite,mssql]`, `[core]`; `x64-windows [sqlite]`, `[sqlite,mssql]` |
+| `local` | WSL | `x64-linux [sqlite]`, `[sqlite,mysql,postgresql]`; `x64-linux [mssql]` must be refused by vcpkg before any build |
+| `tag` | Windows | `x64-windows-static [sqlite]`, `x64-windows [sqlite]` |
+| `tag` | WSL | `x64-linux [sqlite]` |
+
+Each row starts from empty directories (install root, buildtrees, packages, and for `tag` the downloads directory) and uses `--binarysource=clear`, so nothing comes from an earlier run or the binary cache. On Windows both vcpkg and the consumer use the newest Visual Studio 2022 instance (`VCPKG_VISUAL_STUDIO_PATH`, `CMAKE_GENERATOR_INSTANCE`): left alone, vcpkg uses the newest Visual Studio of any version, and a VS 2022 consumer cannot link a library built with a newer STL. A row passes only if:
+
+- `vcpkg install` exits 0, and its output has no warning diagnostic in any case (`warning:`, `CMake Warning at`, `CMake Warning (dev)`, `warning C4996:`). The word alone in a path such as `C:\ar-build\warning\port` does not count;
+- the installed config's `find_dependency()` calls and the exported link interface name exactly the enabled adapters' packages and targets;
+- the Release and Debug target files point at `lib/` and `debug/lib/` (`activerecordd`), and the consumer's link command for each configuration names that configuration's library;
+- on Windows, `dumpbin /directives` finds the triplet's runtime (`LIBCMT`/`LIBCMTD` on `x64-windows-static`, `MSVCRT`/`MSVCRTD` on `x64-windows`) in both the installed library and the consumer's object, for each configuration. The consumer gets the `x64-windows` runtime from the script (`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>DLL`), and links with `/WX`, so a runtime mismatch fails the link;
+- the consumer prints `package consumer OK` in Release and Debug. It references `make_connection`, so every enabled adapter and its client library must link. The `core` row builds a small probe instead: it has no adapter.
+
+**Windows** (PowerShell, from the repo root; not at the same time as WSL checks):
+
+```powershell
+python tools\check_vcpkg_port.py local C:\ar-build\port; if ($LASTEXITCODE) { throw "check 9 local failed" }
+python tools\check_vcpkg_port.py tag C:\ar-build\port; if ($LASTEXITCODE) { throw "check 9 tag failed" }
+```
+
+**WSL** (after the shared setup; `libmysql` and `libpq` and their dependencies are built from source in each run, which takes a while):
+
+```bash
+python3 $R/tools/check_vcpkg_port.py local ~/ar-build/port && python3 $R/tools/check_vcpkg_port.py tag ~/ar-build/port
+```
+
+The script builds the port and the consumer with `gcc-14` / `g++-14` unless `CC` / `CXX` are set; both read the same environment, so a value with arguments (`CXX='g++-14 -m64'`) works for both. Each command prints `OK: every row passed` and exits 0 only if every row passed; each row's vcpkg output is in `<work-dir>/<row>/install.log`.
+
+### Releasing: bump the port
+
+The port names a published release, so a tag cannot name itself. After the release checks pass:
+
+1. Tag and push `vX.Y.Z`.
+2. In a follow-up commit on `main`, set `version` in `ports/activerecord/vcpkg.json` and `SHA512` in `portfile.cmake`. vcpkg prints the archive's real hash when the old one does not match.
+3. Run check 9's tag variant on both platforms, on Windows with `--hash-probe`.
+4. Push the commit. Only then may README advertise anything that needs the new release.
 
 ## Waived findings
 

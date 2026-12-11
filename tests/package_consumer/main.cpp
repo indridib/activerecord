@@ -6,11 +6,13 @@
 // See file LICENSE for details
 //
 // Smoke test for the installed package: save and reload one model through SQLite.
+// A URL argument connects through make_connection, which links every enabled adapter.
 // Exits 0 on success. Uses the library's public include style (<activerecord/model.h>).
 //
 
 #include <activerecord/adapters/sqlite_adapter.h>
 #include <activerecord/config.h>
+#include <activerecord/connection_factory.h>
 #include <activerecord/model.h>
 #include <activerecord/sql_builder.h>
 #include <exception>
@@ -29,8 +31,11 @@ class Item : public ar::model {
 
 } // namespace
 
-int main() {
+int main(int argc, char* argv[]) {
 	try {
+		if (argc > 1) {
+			ar::make_connection(argv[1]);
+		}
 		auto conn{ std::make_shared<ar::sqlite_adapter>(":memory:") };
 		ar::config::instance().set_connections({ { "default", conn } }, "default");
 		conn->query("CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)", {});

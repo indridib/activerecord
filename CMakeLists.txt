@@ -30,8 +30,9 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(MSVC)
-  # Enforce static runtime (/MT, /MTd) for all targets on Windows.
+# Static runtime (/MT, /MTd) unless the caller chose one: a vcpkg port build sets it
+# from the triplet (x64-windows uses /MD).
+if(MSVC AND NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 

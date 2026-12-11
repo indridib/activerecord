@@ -1,0 +1,9 @@
+activerecord provides CMake targets:
+
+  find_package(activerecord CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE activerecord::activerecord)
+
+The library is static. With MSVC the consumer's runtime must match the triplet:
+x64-windows needs CMake's default (/MD); for x64-windows-static set
+
+  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
