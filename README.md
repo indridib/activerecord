@@ -79,7 +79,7 @@ SQLite3 installs via the `vcpkg.json` manifest; GoogleTest is downloaded by CMak
 
 ## Installing with vcpkg
 
-To use the library in your own project, install it with vcpkg through the overlay port in [ports/activerecord](ports/activerecord). The port is not in the official vcpkg registry yet. Take `ports/` from the `main` branch: it names the latest release, while the port inside a release tag still names the release before it.
+To use the library in your own project, install it with vcpkg through the overlay port in [ports/activerecord](ports/activerecord). The port is not in the official vcpkg registry yet. Take `ports/` from the `main` branch: soon after each release it names that release, while the port inside a release tag names the release before it.
 
 ```bash
 git clone https://github.com/indridib/activerecord.git    # only ports/ is used
