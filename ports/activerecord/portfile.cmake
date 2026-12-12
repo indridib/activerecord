@@ -5,20 +5,9 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO indridib/activerecord
     REF "v${VERSION}"
-    SHA512 0229310e269ee56267428139d3c16826f3d2f4c03ba483a54b79cf0399dd536e88a1793f52643eda4da7c212db4873eeead93d3b321ddaac5e94a07f995bdb53
+    SHA512 c9a342f1ac2d8683a1c884c1dceef0f9dc94098904748a9870d58f3a85e986636644eec249bef1c715f62eceab6c85f467dcfbe02dcdef2246aa761fa91b30b5
     HEAD_REF main
 )
-
-# The 0.10.0 sources force the static runtime; let the triplet choose it. Remove at the next version bump.
-set(ar_forced_crt [[
-  # Enforce static runtime (/MT, /MTd) for all targets on Windows.
-  set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-]])
-file(READ "${SOURCE_PATH}/CMakeLists.txt" ar_cmakelists)
-string(FIND "${ar_cmakelists}" "${ar_forced_crt}" ar_forced_crt_at)
-if(NOT ar_forced_crt_at EQUAL -1)
-    vcpkg_replace_string("${SOURCE_PATH}/CMakeLists.txt" "${ar_forced_crt}" "")
-endif()
 
 vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
     FEATURES

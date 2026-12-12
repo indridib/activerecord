@@ -1,6 +1,6 @@
 {
   "name": "activerecord",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "C++23 Active Record library with SQLite, MySQL, PostgreSQL and MS-SQL adapters",
   "homepage": "https://github.com/indridib/activerecord",
   "license": "MIT",
