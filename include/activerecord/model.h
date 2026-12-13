@@ -16,9 +16,11 @@
 #include <activerecord/connection.h>
 #include <activerecord/errors.h>
 #include <activerecord/sql_builder.h>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <set>
+#include <utility>
 
 namespace ar {
 
@@ -640,12 +642,14 @@ class model {
 		builder.insert(names, values);
 		auto stmt{ connection_->query(builder.to_string(), builder.get_bind_values()) };
 
-		std::size_t id{ connection_->insert_id() };
+		const std::size_t id{ connection_->insert_id() };
+		new_record_ = false;
+		if (!std::in_range<std::int64_t>(id)) {
+			throw ex::activerecord("{}: generated id {} does not fit in a 64-bit integer", table_name_, id);
+		}
 		if (id > 0) {
 			attributes_[std::string(primary_key_)] = static_cast<int64_t>(id); // not marked dirty
 		}
-
-		new_record_ = false;
 
 		return true;
 	}

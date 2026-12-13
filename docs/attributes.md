@@ -121,7 +121,7 @@ ar::attribute str = "42";
 str.as_numeric();  // 42 (parsed)
 ```
 
-`as_numeric()` throws `std::invalid_argument` on empty strings or unconvertible values.
+`as_numeric()` throws `std::invalid_argument` on empty strings or unconvertible values, and `std::out_of_range` for a number outside the `int64_t` range, including a NaN or too large floating-point value.
 
 ---
 

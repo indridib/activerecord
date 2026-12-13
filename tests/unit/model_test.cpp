@@ -11,7 +11,9 @@
 #include <activerecord/activerecord.h>
 #include <activerecord/config.h>
 #include <activerecord/model.h>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 
 using namespace ar;
 
@@ -638,4 +640,44 @@ TEST_F(MetadataPrimaryKeyTest, InsertKeepsSuppliedMetadataPrimaryKey) {
 	EXPECT_TRUE(m.save());
 	EXPECT_FALSE(m.get("created_at").is_null());
 	EXPECT_FALSE(m.get("updated_at").is_null());
+}
+
+// ==============================================================================
+// Generated ids
+// ==============================================================================
+
+namespace {
+
+// Reports a fixed insert id
+class insert_id_connection : public mock_connection {
+  public:
+	explicit insert_id_connection(std::size_t id) : id_(id) {}
+
+	std::size_t insert_id() const override { return id_; }
+
+  private:
+	std::size_t id_{ 0 };
+};
+
+void use_insert_id(std::size_t id) {
+	config::instance().set_connections({ { "default", std::make_shared<insert_id_connection>(id) } }, "default");
+}
+
+} // namespace
+
+TEST_F(ModelTest, InsertStoresTheLargestInt64Id) {
+	use_insert_id(std::size_t{ std::numeric_limits<std::int64_t>::max() });
+	TestModel m;
+	m.set("name", "Alice");
+	EXPECT_TRUE(m.save());
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::max(), m.get("id").as_integer());
+}
+
+TEST_F(ModelTest, InsertIdAboveInt64MaxThrowsAndLeavesTheRecordPersisted) {
+	use_insert_id(std::size_t{ std::numeric_limits<std::int64_t>::max() } + 1);
+	TestModel m;
+	m.set("name", "Alice");
+	EXPECT_THROW(m.save(), ex::activerecord);
+	EXPECT_FALSE(m.is_new_record());
+	EXPECT_FALSE(m.attributes_.contains("id"));
 }

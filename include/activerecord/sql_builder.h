@@ -337,7 +337,7 @@ template <class T> class query : public sql_builder {
 	/*
 	 * Returns multiple records with primary key id
 	 */
-	std::vector<T> find(const std::vector<long>& ids) {
+	std::vector<T> find(const std::vector<std::int64_t>& ids) {
 		if (ids.empty()) {
 			return {};
 		}
@@ -350,7 +350,7 @@ template <class T> class query : public sql_builder {
 				placeholders += ",";
 			}
 			placeholders += "?";
-			bind_values.emplace_back(static_cast<int64_t>(ids[i]));
+			bind_values.emplace_back(ids[i]);
 		}
 
 		add_where(std::format("{} IN ({})", T::st_primary_key(), placeholders), bind_values);
@@ -360,7 +360,7 @@ template <class T> class query : public sql_builder {
 	/*
 	 * Returns the number of items matching the query. Throws ex::activerecord if the query has group().
 	 */
-	long count() {
+	std::int64_t count() {
 		if (!group_.empty()) {
 			throw ex::activerecord("count() and exists() are not supported with group()");
 		}
@@ -375,7 +375,7 @@ template <class T> class query : public sql_builder {
 			stmt->get_attributes(attributes);
 			auto iter{ attributes.begin() };
 			if (iter != attributes.end()) {
-				return static_cast<long>(iter->second.as_integer());
+				return iter->second.as_integer();
 			}
 		}
 		return 0;

@@ -20,6 +20,7 @@
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -258,7 +259,38 @@ inline bool attribute_equal(const attribute& lhs, const attribute& rhs) {
 	return false;
 }
 
-template <class FieldType> FieldType from_attribute(const attribute& value) {
+// An integer type with Int's size and signedness: std::in_range rejects character types
+template <class Int>
+using range_t = std::conditional_t<std::is_signed_v<Int>, std::make_signed_t<Int>, std::make_unsigned_t<Int>>;
+
+/** Throws ex::activerecord if value does not fit Int; bool is value != 0. */
+template <class Int> Int checked_integer(std::int64_t value, std::string_view table, std::string_view column) {
+	if constexpr (std::same_as<Int, bool>) {
+		return value != 0;
+	} else {
+		if (!std::in_range<range_t<Int>>(value)) {
+			throw ex::activerecord("{}.{}: {} does not fit in the member", table, column, value);
+		}
+		return static_cast<Int>(value);
+	}
+}
+
+/** Throws ex::activerecord if value does not fit std::int64_t. */
+template <class Int> std::int64_t checked_int64(Int value, std::string_view table, std::string_view column) {
+	if constexpr (std::same_as<Int, bool>) {
+		return value ? 1 : 0;
+	} else {
+		const auto number{ static_cast<range_t<Int>>(value) };
+		if (!std::in_range<std::int64_t>(number)) {
+			throw ex::activerecord("{}.{}: {} does not fit in a 64-bit integer", table, column, number);
+		}
+		return static_cast<std::int64_t>(number);
+	}
+}
+
+/** Converts a column value to a member; integers that do not fit throw, naming table and column. */
+template <class FieldType>
+FieldType from_attribute(const attribute& value, std::string_view table, std::string_view column) {
 	using raw_type = std::remove_cvref_t<FieldType>;
 
 	if constexpr (is_optional_v<raw_type>) {
@@ -266,7 +298,7 @@ template <class FieldType> FieldType from_attribute(const attribute& value) {
 		if (value.is_null()) {
 			return std::nullopt;
 		}
-		return from_attribute<value_type>(value);
+		return from_attribute<value_type>(value, table, column);
 	} else if constexpr (std::is_same_v<raw_type, std::string>) {
 		if (value.type() == type_string) {
 			return value.as_string();
@@ -279,9 +311,9 @@ template <class FieldType> FieldType from_attribute(const attribute& value) {
 		return value.as_numeric() != 0;
 	} else if constexpr (std::is_enum_v<raw_type>) {
 		using underlying_type = std::underlying_type_t<raw_type>;
-		return static_cast<raw_type>(static_cast<underlying_type>(value.as_numeric()));
+		return static_cast<raw_type>(checked_integer<underlying_type>(value.as_numeric(), table, column));
 	} else if constexpr (std::is_integral_v<raw_type>) {
-		return static_cast<raw_type>(value.as_numeric());
+		return checked_integer<raw_type>(value.as_numeric(), table, column);
 	} else if constexpr (std::is_floating_point_v<raw_type>) {
 		if (value.type() == type_decimal) {
 			return static_cast<raw_type>(value.as_real());
@@ -294,23 +326,25 @@ template <class FieldType> FieldType from_attribute(const attribute& value) {
 	}
 }
 
-template <class FieldType> attribute to_attribute(const FieldType& value) {
+/** Converts a member to a column value; integers that do not fit std::int64_t throw, naming table and column. */
+template <class FieldType>
+attribute to_attribute(const FieldType& value, std::string_view table, std::string_view column) {
 	using raw_type = std::remove_cvref_t<FieldType>;
 
 	if constexpr (is_optional_v<raw_type>) {
 		if (!value.has_value()) {
 			return attribute{};
 		}
-		return to_attribute(*value);
+		return to_attribute(*value, table, column);
 	} else if constexpr (std::is_same_v<raw_type, std::string> || std::is_same_v<raw_type, bool> ||
 						 std::is_same_v<raw_type, datetime>) {
 		// Types attribute stores directly
 		return attribute{ value };
 	} else if constexpr (std::is_enum_v<raw_type>) {
 		using underlying_type = std::underlying_type_t<raw_type>;
-		return attribute{ static_cast<int64_t>(static_cast<underlying_type>(value)) };
+		return attribute{ checked_int64(static_cast<underlying_type>(value), table, column) };
 	} else if constexpr (std::is_integral_v<raw_type>) {
-		return attribute{ static_cast<int64_t>(value) };
+		return attribute{ checked_int64(value, table, column) };
 	} else if constexpr (std::is_floating_point_v<raw_type>) {
 		return attribute{ static_cast<double>(value) };
 	} else {
@@ -420,13 +454,13 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 		}
 
 		using member_type = typename Column::member_type;
-		self.*(Column::member_ptr) = detail::from_attribute<member_type>(iter->second);
+		self.*(Column::member_ptr) = detail::from_attribute<member_type>(iter->second, table_name(), column.name);
 	}
 
 	template <class Column> void sync_to_column(const T& self, const Column& column) {
 		static_assert(std::is_same_v<typename Column::owner_type, T>, "column owner must match typed_model type");
 
-		const attribute next_value{ detail::to_attribute(self.*(Column::member_ptr)) };
+		const attribute next_value{ detail::to_attribute(self.*(Column::member_ptr), table_name(), column.name) };
 		const std::string column_name{ column.name };
 
 		if (!new_record_ && column_name == std::string(get_primary_key())) {
@@ -453,7 +487,7 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 		std::apply(
 			[&](auto... c) {
 				((snapshot_[std::string(c.name)] =
-					  detail::to_attribute(self.*(std::remove_cvref_t<decltype(c)>::member_ptr))),
+					  detail::to_attribute(self.*(std::remove_cvref_t<decltype(c)>::member_ptr), table_name(), c.name)),
 				 ...);
 			},
 			T::columns());

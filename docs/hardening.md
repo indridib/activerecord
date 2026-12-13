@@ -328,9 +328,12 @@ Every clang-tidy suppression in the codebase, with its reason. Add new entries h
 | `include/activerecord/typed_model.h` (`column_def::decimal(precision, scale)`) | `bugprone-easily-swappable-parameters` | Public API; same order as SQL `DECIMAL(p, s)` |
 | `include/activerecord/attribute.h` (`attribute_type`) | `performance-enum-size` | Public unscoped enum; a `uint8_t` base would print as a character through ostream/gtest |
 | `tests/unit/typed_model_test.cpp` (`task_state`) | `performance-enum-size` | `int32_t` base is deliberate: the test covers enum <-> INTEGER mapping |
+| `tests/unit/typed_model_test.cpp` (`wide_enum`) | `performance-enum-size` | `char16_t` base is deliberate: the test covers character types, which `std::in_range` rejects |
+| `tests/unit/typed_model_test.cpp` (`big_enum`) | `performance-enum-size` | `uint64_t` base is deliberate: the test covers values above `INT64_MAX` |
 | `tests/unit/schema_test.cpp` (`priority`, `flags`) | `performance-enum-size` | `int` and `unsigned` bases are deliberate: the test covers signed and unsigned enum members |
 | `include/activerecord/transaction.h` (destructor) | `bugprone-empty-catch` | A destructor must not throw; rollback errors are swallowed on purpose |
-| `tests/integration/adapter_tests.cpp` (2x) | `bugprone-empty-catch` | Best-effort `DROP TABLE` in setup/teardown |
+| `tests/integration/test_adapters.h` (`drop_table`) | `bugprone-empty-catch` | Best-effort `DROP TABLE` in setup/teardown |
+| `tests/integration/ddl_integration_test.cpp` (`drop`, `ViewIsNotATable`) | `bugprone-empty-catch` | Best-effort `DROP TABLE` / `DROP VIEW`; the object may not exist |
 | `tests/unit/transaction_test.cpp` | `bugprone-empty-catch` | The exception is the point of the test |
 | `src/adapters/mssql_adapter.cpp` (`check_odbc_error`) | `bugprone-easily-swappable-parameters` | `SQLRETURN` and `SQLSMALLINT` are both `short`; internal helper whose order follows ODBC's (return code, handle type, handle) |
 

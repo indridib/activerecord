@@ -170,7 +170,7 @@ Both respect the query's other conditions: `query<User>().where("active = ?", tr
 
 ### find(ids)
 
-Find multiple records by primary keys:
+Find multiple records by primary keys, given as `std::vector<std::int64_t>`:
 
 ```cpp
 std::vector<User> users = ar::query<User>().find({ 1, 2, 3 });
@@ -205,10 +205,10 @@ auto newest = ar::query<User>().order("created_at ASC").last();
 Returns the number of matching records:
 
 ```cpp
-long total = ar::query<User>().where("active = ?", true).count();
+std::int64_t total = ar::query<User>().where("active = ?", true).count();
 ```
 
-`count()` strips any ORDER BY, LIMIT, and OFFSET from the query — it always counts all matching rows.
+`count()` strips any ORDER BY, LIMIT, and OFFSET from the query — it always counts all matching rows. It returns `std::int64_t` and uses `COUNT(*)`, which on SQL Server counts at most about 2 billion rows: past that the server reports an overflow error, or, with `ANSI_WARNINGS` and `ARITHABORT` off, returns NULL, which makes `count()` throw.
 
 `count()` and `exists()` throw `ar::ex::activerecord` if the query has `group()`. To count per group, select the count yourself: `select("role, COUNT(*) AS n").group("role")`.
 

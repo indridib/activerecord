@@ -11,8 +11,12 @@
 #include <activerecord/activerecord.h>
 #include <activerecord/attribute.h>
 #include <activerecord/datetime.h>
+#include <cmath>
+#include <cstdint>
 #include <ctime>
 #include <gtest/gtest.h>
+#include <limits>
+#include <stdexcept>
 
 using namespace ar;
 
@@ -290,4 +294,18 @@ TEST(AttributeTest, ZeroDouble) {
 	attribute attr(0.0);
 	EXPECT_EQ(type_decimal, attr.type());
 	EXPECT_DOUBLE_EQ(0.0, attr.as_real());
+}
+
+TEST(AttributeTest, AsNumericThrowsForDoublesOutsideInt64) {
+	EXPECT_THROW((void)attribute{ std::numeric_limits<double>::quiet_NaN() }.as_numeric(), std::out_of_range);
+	EXPECT_THROW((void)attribute{ 0x1p63 }.as_numeric(), std::out_of_range);
+	EXPECT_THROW((void)attribute{ std::numeric_limits<double>::infinity() }.as_numeric(), std::out_of_range);
+}
+
+TEST(AttributeTest, AsNumericConvertsDoublesAtTheInt64Limits) {
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::min(), attribute{ -0x1p63 }.as_numeric());
+	const double below{ std::nextafter(0x1p63, 0.0) };
+	EXPECT_EQ(static_cast<std::int64_t>(below), attribute{ below }.as_numeric());
+	EXPECT_EQ(std::int64_t{ 9223372036854774784 }, attribute{ below }.as_numeric());
+	EXPECT_EQ(-2, attribute{ -2.7 }.as_numeric());
 }

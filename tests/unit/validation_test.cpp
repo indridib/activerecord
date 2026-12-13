@@ -12,7 +12,9 @@
 #include <activerecord/typed_model.h>
 #include <activerecord/validations.h>
 #include <algorithm>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <regex>
 
 using namespace ar;
@@ -188,4 +190,26 @@ TEST_F(ValidationTest, ModelWithoutValidationsBehavesAsBefore) {
 	EXPECT_FALSE(user.has_errors());
 	EXPECT_TRUE(user.save());
 	EXPECT_EQ(1u, connection_->query_count());
+}
+
+struct scored_item : typed_model<scored_item> {
+	static constexpr auto table_name{ "items" };
+	static constexpr auto primary_key{ "id" };
+
+	std::int64_t id{};
+	double score{};
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&scored_item::id>("id"), ar::col<&scored_item::score>("score"));
+	}
+
+	static auto validations() { return ar::validate(ar::numericality("score", { .greater_than = 0 })); }
+};
+
+TEST_F(ValidationTest, NumericalityReportsNaNAsNotANumber) {
+	scored_item item;
+	item.score = std::numeric_limits<double>::quiet_NaN();
+	EXPECT_FALSE(item.is_valid());
+	ASSERT_EQ(1u, item.errors().on("score").size());
+	EXPECT_EQ("is not a number", item.errors().on("score")[0]);
 }

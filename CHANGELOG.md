@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Integer values no longer wrap silently** between a typed model's members and the database. A value that does not fit the member, such as 3,000,000,000 into an `int` (or a `long` with MSVC), throws `ar::ex::activerecord` naming the table and column; so does a `std::uint64_t` member, or an enum with that underlying type, above `INT64_MAX` on save. Enums are checked against their underlying type. See [Integer Members](docs/models.md#integer-members).
+- `is_valid()` and `is_invalid()` can throw for such a `std::uint64_t` member, since they copy members to attributes.
+- `attribute::as_numeric()` throws `std::out_of_range` for a floating-point value that is NaN or outside the 64-bit range, instead of undefined behavior. A numericality validation reports such a value as "is not a number", unless `only_integer` already rejects it as "must be an integer".
+- `save()` throws `ar::ex::activerecord` when the database generates an id above `INT64_MAX` or one that does not fit the primary key member. The row is kept and the record counts as persisted; `after_create` and `after_save` do not run.
+- **Breaking:** `query<T>::find(ids)` takes `const std::vector<std::int64_t>&`; with MSVC a `std::vector<long>` no longer converts. `find({ 1, 2, 3 })` is unchanged.
+- **Breaking:** `query<T>::count()` returns `std::int64_t`; with MSVC, assigning it to a `long` narrows.
+
 ## 0.11.0 (alpha), 2026-12-11
 
 ### Added

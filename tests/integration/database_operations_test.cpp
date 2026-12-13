@@ -18,6 +18,7 @@
 #include <activerecord/transaction.h>
 #include <activerecord/typed_model.h>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <gtest/gtest.h>
 #include <limits>
@@ -372,7 +373,7 @@ TEST_P(DatabaseOperationsTest, QueryCount) {
 
 	// Count all
 	query<User> q;
-	long count = q.count();
+	std::int64_t count = q.count();
 
 	EXPECT_EQ(7, count);
 }
@@ -387,7 +388,7 @@ TEST_P(DatabaseOperationsTest, QueryCountWithWhere) {
 	// Count with WHERE
 	query<User> q;
 	q.where("age < ?", 30);
-	long count = q.count();
+	std::int64_t count = q.count();
 
 	EXPECT_EQ(2, count);
 }
@@ -490,7 +491,7 @@ TEST_P(DatabaseOperationsTest, QueryFindMultipleIds) {
 	conn->query("INSERT INTO users (name, age) VALUES (?, ?)", { "FindC", 23 });
 
 	query<User> q;
-	auto users = q.find(std::vector<long>{ 1, 3 });
+	auto users = q.find(std::vector<std::int64_t>{ 1, 3 });
 
 	ASSERT_EQ(2, users.size());
 	bool has_a = false;
@@ -508,7 +509,7 @@ TEST_P(DatabaseOperationsTest, QueryFindMultipleIds) {
 
 TEST_P(DatabaseOperationsTest, QueryFindMultipleIdsEmptyInputReturnsEmpty) {
 	query<User> q;
-	auto users = q.find(std::vector<long>{});
+	auto users = q.find(std::vector<std::int64_t>{});
 	EXPECT_TRUE(users.empty());
 }
 

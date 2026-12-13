@@ -265,11 +265,20 @@ user.save();
 |----------|--------------|-------|
 | `std::string` | TEXT/VARCHAR | |
 | `bool` | INTEGER/BOOLEAN | |
-| `int`, `long`, `int64_t` | INTEGER | All stored as int64_t internally |
+| `int`, `long`, `int64_t` and the other integer types | INTEGER | Stored as `int64_t`, range-checked both ways; see [Integer Members](#integer-members) |
 | `float`, `double` | REAL/DOUBLE | |
 | `ar::datetime` | INTEGER/BIGINT | Unix timestamp; see [Attributes](attributes.md#database-storage) |
-| `enum` / `enum class` | INTEGER | Via underlying type |
+| `enum` / `enum class` | INTEGER | Via underlying type, range-checked like an integer |
 | `std::optional<T>` | Any of the above, nullable | `std::nullopt` maps to NULL |
+
+### Integer Members
+
+A value never wraps silently between a member and the database:
+
+- **Reading** a value that does not fit the member, for example 3,000,000,000 into an `int`, or into a `long` with MSVC (32 bits), throws `ar::ex::activerecord` naming the table and column. Otherwise conversions are unchanged: a NULL into a non-optional member reads as 0, a fraction is truncated and a numeric string is parsed. A floating-point value that is NaN or outside the 64-bit range throws `std::out_of_range`.
+- **Writing** a `std::uint64_t` (or an enum with that underlying type) above `INT64_MAX` throws `ar::ex::activerecord` before the save sends its SQL. The check runs when members are copied to attributes, so `is_valid()` and `is_invalid()` can throw it too.
+- **Enums** are checked against their underlying type, not against their enumerators; give an enum a fixed underlying type. An enum with a `bool` underlying type reads 0 as `false` and any other value as `true`.
+- **A generated id that does not fit** the primary key member, for example an `int` key past 2,147,483,647: the row is inserted and kept unless your transaction rolls back, the record counts as persisted, `save()` throws, and `after_create` / `after_save` do not run. The object is only partly updated, so discard it. Loading the row into the same model throws again; read it with a model whose key is `std::int64_t`, or with the classic `ar::model`. An id above `INT64_MAX` (an `UNSIGNED BIGINT` key on MySQL) makes `save()` throw the same way, for both model styles.
 
 ### Creating Tables
 

@@ -13,7 +13,9 @@
 #include <activerecord/activerecord.h>
 #include <activerecord/datetime.h>
 #include <concepts>
+#include <format>
 #include <map>
+#include <stdexcept>
 #include <variant>
 
 namespace ar {
@@ -88,6 +90,7 @@ class attribute {
 	 * Returns a numeric value of the attribute if possible
 	 * Value types that can be converted to numeric are: null, bool, integer, double, date
 	 * @throws std::invalid_argument if it is unable to convert the value
+	 * @throws std::out_of_range for a number outside the int64_t range, or NaN
 	 */
 	int64_t as_numeric() const {
 		switch (type()) {
@@ -101,8 +104,13 @@ class attribute {
 		}
 		case type_integer:
 			return std::get<int64_t>(data_);
-		case type_decimal:
-			return static_cast<int64_t>(std::get<double>(data_));
+		case type_decimal: {
+			const double number{ std::get<double>(data_) };
+			if (!(number >= -0x1p63 && number < 0x1p63)) {
+				throw std::out_of_range(std::format("{} does not fit in a 64-bit integer", number));
+			}
+			return static_cast<int64_t>(number);
+		}
 		case type_bool:
 			return (std::get<bool>(data_) ? 1 : 0);
 		case type_date:

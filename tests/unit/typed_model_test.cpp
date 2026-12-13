@@ -11,7 +11,14 @@
 #include <activerecord/config.h>
 #include <activerecord/sql_builder.h>
 #include <activerecord/typed_model.h>
+#include <concepts>
+#include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace ar;
 
@@ -294,4 +301,190 @@ TEST_F(TypedModelTest, SyncToAttributesConvertsEnumMembersToIntegerAttributes) {
 
 	ASSERT_TRUE(task.isset("state"));
 	EXPECT_EQ(1, task.attributes_["state"].as_integer());
+}
+
+// Integer range checks between members and attributes
+enum class small_enum : std::int8_t { zero = 0 };
+// NOLINTNEXTLINE(performance-enum-size) -- char16_t base is deliberate: character types are not std::in_range types
+enum class wide_enum : char16_t { zero = 0 };
+enum class flag_enum : bool { off = false, on = true };
+// NOLINTNEXTLINE(performance-enum-size) -- uint64_t base is deliberate: values above INT64_MAX
+enum class big_enum : std::uint64_t { zero = 0 };
+
+struct typed_ints : typed_model<typed_ints> {
+	static constexpr auto table_name{ "ints" };
+	static constexpr auto primary_key{ "id" };
+
+	using model::attributes_;
+
+	std::int64_t id{};
+	int i{};
+	long l{};
+	std::optional<int> oi{};
+	small_enum e8{};
+	unsigned u{};
+	char c{};
+	wide_enum w{};
+	flag_enum f{};
+	std::optional<flag_enum> of{};
+	std::uint64_t u64{};
+	std::optional<std::uint64_t> ou64{};
+	big_enum eu64{};
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&typed_ints::id>("id"), ar::col<&typed_ints::i>("i"), ar::col<&typed_ints::l>("l"),
+						   ar::col<&typed_ints::oi>("oi"), ar::col<&typed_ints::e8>("e8"), ar::col<&typed_ints::u>("u"),
+						   ar::col<&typed_ints::c>("c"), ar::col<&typed_ints::w>("w"), ar::col<&typed_ints::f>("f"),
+						   ar::col<&typed_ints::of>("of"), ar::col<&typed_ints::u64>("u64"),
+						   ar::col<&typed_ints::ou64>("ou64"), ar::col<&typed_ints::eu64>("eu64"));
+	}
+
+	// A record loaded with one column set to value
+	static typed_ints read(const std::string& column, const attribute& value) {
+		typed_ints record;
+		record.attributes_[column] = value;
+		record.sync_from_attributes();
+		return record;
+	}
+};
+
+struct typed_big_default : typed_model<typed_big_default> {
+	static constexpr auto table_name{ "big_defaults" };
+	static constexpr auto primary_key{ "id" };
+
+	using model::attributes_;
+
+	std::int64_t id{};
+	std::uint64_t big{ std::numeric_limits<std::uint64_t>::max() };
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&typed_big_default::id>("id"), ar::col<&typed_big_default::big>("big"));
+	}
+};
+
+namespace {
+
+constexpr std::int64_t int32_max{ std::numeric_limits<std::int32_t>::max() };
+constexpr std::uint64_t int64_max{ std::numeric_limits<std::int64_t>::max() };
+constexpr std::int64_t char_max{ std::numeric_limits<char>::max() };
+
+// The ex::activerecord message thrown by f, or "" if it does not throw one
+template <class F> std::string activerecord_error(F f) {
+	try {
+		f();
+	} catch (const ex::activerecord& e) {
+		return e.what();
+	}
+	return {};
+}
+
+} // namespace
+
+TEST_F(TypedModelTest, IntegerReadsThatFitAreUnchanged) {
+	EXPECT_EQ(std::numeric_limits<int>::max(), typed_ints::read("i", attribute{ int32_max }).i);
+	EXPECT_EQ(std::numeric_limits<int>::min(), typed_ints::read("i", attribute{ -int32_max - 1 }).i);
+	EXPECT_EQ(5, typed_ints::read("oi", attribute{ std::int64_t{ 5 } }).oi);
+	EXPECT_FALSE(typed_ints::read("oi", attribute{}).oi.has_value());
+	EXPECT_EQ(127, static_cast<int>(typed_ints::read("e8", attribute{ std::int64_t{ 127 } }).e8));
+	EXPECT_EQ(std::numeric_limits<char>::max(), typed_ints::read("c", attribute{ char_max }).c);
+	EXPECT_EQ(65535, static_cast<int>(typed_ints::read("w", attribute{ std::int64_t{ 65535 } }).w));
+	EXPECT_EQ(2, typed_ints::read("i", attribute{ 2.7 }).i);
+	EXPECT_EQ(42, typed_ints::read("i", attribute{ std::string{ "42" } }).i);
+}
+
+TEST_F(TypedModelTest, IntegerReadsThatDoNotFitThrowNamingTableAndColumn) {
+	const auto read = [](const char* column, std::int64_t value) {
+		return activerecord_error([&] { typed_ints::read(column, attribute{ value }); });
+	};
+	EXPECT_NE(std::string::npos, read("i", int32_max + 1).find("ints.i"));
+	EXPECT_NE(std::string::npos, read("i", -int32_max - 2).find("ints.i"));
+	EXPECT_NE(std::string::npos, read("oi", int32_max + 1).find("ints.oi"));
+	EXPECT_NE(std::string::npos, read("e8", 128).find("ints.e8"));
+	EXPECT_NE(std::string::npos, read("u", -1).find("ints.u"));
+	EXPECT_NE(std::string::npos, read("c", char_max + 1).find("ints.c"));
+	EXPECT_NE(std::string::npos, read("w", 65536).find("ints.w"));
+	EXPECT_NE(std::string::npos, read("w", -1).find("ints.w"));
+}
+
+TEST_F(TypedModelTest, LongReadsCheckThePlatformsWidth) {
+	if constexpr (sizeof(long) == 4) {
+		EXPECT_NE(std::string::npos,
+				  activerecord_error([] { typed_ints::read("l", attribute{ int32_max + 1 }); }).find("ints.l"));
+	} else {
+		EXPECT_EQ(int32_max + 1, typed_ints::read("l", attribute{ int32_max + 1 }).l);
+	}
+}
+
+TEST_F(TypedModelTest, BoolEnumReadsNonzeroAsTrue) {
+	EXPECT_EQ(flag_enum::off, typed_ints::read("f", attribute{ std::int64_t{ 0 } }).f);
+	for (const std::int64_t value : { 1, 2, -1 }) {
+		EXPECT_EQ(flag_enum::on, typed_ints::read("f", attribute{ value }).f) << value;
+		EXPECT_EQ(flag_enum::on, typed_ints::read("of", attribute{ value }).of) << value;
+	}
+	EXPECT_EQ(flag_enum::off, typed_ints::read("of", attribute{ std::int64_t{ 0 } }).of);
+}
+
+TEST_F(TypedModelTest, DoublesOutsideInt64ThrowOnIntegerRead) {
+	EXPECT_THROW(typed_ints::read("id", attribute{ std::numeric_limits<double>::quiet_NaN() }), std::out_of_range);
+	EXPECT_THROW(typed_ints::read("id", attribute{ 0x1p63 }), std::out_of_range);
+}
+
+TEST_F(TypedModelTest, UnsignedWritesAboveInt64MaxThrowNamingTableAndColumn) {
+	typed_ints fits;
+	fits.u64 = int64_max;
+	fits.ou64 = int64_max;
+	fits.eu64 = static_cast<big_enum>(int64_max);
+	fits.sync_to_attributes();
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::max(), fits.attributes_["u64"].as_integer());
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::max(), fits.attributes_["ou64"].as_integer());
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::max(), fits.attributes_["eu64"].as_integer());
+
+	typed_ints plain;
+	plain.u64 = int64_max + 1;
+	EXPECT_NE(std::string::npos, activerecord_error([&] { plain.sync_to_attributes(); }).find("ints.u64"));
+	EXPECT_THROW(plain.is_valid(), ex::activerecord);
+
+	typed_ints optional;
+	optional.ou64 = int64_max + 1;
+	EXPECT_NE(std::string::npos, activerecord_error([&] { optional.sync_to_attributes(); }).find("ints.ou64"));
+
+	typed_ints enumerated;
+	enumerated.eu64 = static_cast<big_enum>(int64_max + 1);
+	EXPECT_NE(std::string::npos, activerecord_error([&] { enumerated.sync_to_attributes(); }).find("ints.eu64"));
+}
+
+TEST_F(TypedModelTest, BoolEnumWritesZeroOrOne) {
+	typed_ints record;
+	record.f = flag_enum::on;
+	record.of = flag_enum::on;
+	record.sync_to_attributes();
+	EXPECT_EQ(1, record.attributes_["f"].as_integer());
+	EXPECT_EQ(1, record.attributes_["of"].as_integer());
+
+	record.f = flag_enum::off;
+	record.of = flag_enum::off;
+	record.sync_to_attributes();
+	EXPECT_EQ(0, record.attributes_["f"].as_integer());
+	EXPECT_EQ(0, record.attributes_["of"].as_integer());
+}
+
+TEST_F(TypedModelTest, LoadingChecksMembersTheRowLeavesOut) {
+	typed_big_default record;
+	record.attributes_["id"] = std::int64_t{ 1 };
+	EXPECT_NE(std::string::npos, activerecord_error([&] { record.sync_from_attributes(); }).find("big_defaults.big"));
+}
+
+TEST_F(TypedModelTest, CountReturnsInt64WithoutNarrowing) {
+	static_assert(std::same_as<decltype(query<typed_user>().count()), std::int64_t>);
+	attribute_map row;
+	row["COUNT(*)"] = std::int64_t{ 3'000'000'000 };
+	connection_->queue(std::make_unique<typed_test_statement>(std::vector<attribute_map>{ row }));
+	EXPECT_EQ(std::int64_t{ 3'000'000'000 }, query<typed_user>().count());
+}
+
+TEST_F(TypedModelTest, FindPicksTheOverloadForItsArgument) {
+	static_assert(std::same_as<decltype(query<typed_user>().find({ 1, 2, 3 })), std::vector<typed_user>>);
+	static_assert(std::same_as<decltype(query<typed_user>().find(5)), typed_user>);
+	const std::vector<std::int64_t> ids{ int32_max + 1, int32_max + 2 };
+	EXPECT_TRUE(query<typed_user>().find(ids).empty());
 }

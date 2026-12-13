@@ -18,6 +18,7 @@
 #include <activerecord/validations.h>
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -301,7 +302,7 @@ class CallbacksTest : public ::testing::Test {
 		return { conn_->sql_run.begin() + from, conn_->sql_run.end() };
 	}
 
-	static long rows() { return query<CbPost>().count(); }
+	static std::int64_t rows() { return query<CbPost>().count(); }
 	static std::string stored_title(std::int64_t id) { return query<CbPost>().find(id).title; }
 
 	std::shared_ptr<recording_sqlite> conn_{};
@@ -630,3 +631,36 @@ TEST_F(CallbacksTest, EmptyHooksSendTheSameStatements) {
 }
 
 } // namespace
+
+// A model whose key member is narrower than the generated id
+struct CbNarrow : typed_model<CbNarrow> {
+	static constexpr auto table_name{ "cb_narrow" };
+	static constexpr auto primary_key{ "id" };
+	std::int32_t id{};
+	std::string name{};
+	static constexpr auto columns() { return ar::columns(col<&CbNarrow::id>("id"), col<&CbNarrow::name>("name")); }
+
+	inline static int after_hooks_run{ 0 };
+	void after_create() { ++after_hooks_run; }
+	void after_save() { ++after_hooks_run; }
+};
+
+TEST_F(CallbacksTest, GeneratedIdThatDoesNotFitTheMemberKeepsTheRow) {
+	constexpr std::int64_t int32_max{ std::numeric_limits<std::int32_t>::max() };
+	conn_->query("CREATE TABLE cb_narrow (id INTEGER PRIMARY KEY, name TEXT)");
+	conn_->query("INSERT INTO cb_narrow (id, name) VALUES (?, ?)",
+				 { attribute{ int32_max }, attribute{ std::string{ "seed" } } });
+	CbNarrow::after_hooks_run = 0;
+
+	CbNarrow record;
+	record.name = "next";
+	EXPECT_THROW(record.save(), ex::activerecord);
+	EXPECT_FALSE(record.is_new_record());
+	EXPECT_EQ(0, CbNarrow::after_hooks_run);
+
+	const auto stmt{ conn_->query("SELECT name FROM cb_narrow WHERE id = ?", { attribute{ int32_max + 1 } }) };
+	ASSERT_TRUE(stmt->fetch());
+	attribute_map row;
+	stmt->get_attributes(row);
+	EXPECT_EQ("next", row["name"].as_string());
+}

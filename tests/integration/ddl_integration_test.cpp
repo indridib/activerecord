@@ -464,6 +464,13 @@ TEST_P(DdlTest, IdsAboveInt32Max) {
 	ASSERT_TRUE(next.save());
 	EXPECT_GT(next.id, big);
 	EXPECT_EQ("Next", query<DdlAuthor>().find(next.id).name);
+
+	std::vector<std::int64_t> found_ids;
+	for (const DdlAuthor& author : query<DdlAuthor>().find(std::vector<std::int64_t>{ big, next.id })) {
+		found_ids.push_back(author.id);
+	}
+	std::ranges::sort(found_ids);
+	EXPECT_EQ((std::vector<std::int64_t>{ big, next.id }), found_ids);
 }
 
 TEST_P(DdlTest, ForeignKeyTablesNeedEnforcement) {
