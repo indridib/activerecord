@@ -68,18 +68,11 @@ class connection {
 	/**
 	 * The quote character used for quoting column and field names.
 	 */
-	static const char QUOTE_CHARACTER = '`';
+	static constexpr char QUOTE_CHARACTER{ '`' };
 
 	connection() = default;
 
 	virtual ~connection() = default;
-
-	/**
-	 * Tells you if this adapter supports sequences or not.
-	 *
-	 * @return bool
-	 */
-	virtual bool supports_sequences() const { return false; }
 
 	/**
 	 * Use this for any adapters that can take connection info in the form below
@@ -138,7 +131,6 @@ class connection {
 		return info;
 	}
 
-	// - columns()
 
 	/**
 	 * Retrieve the insert id of the last model saved.
@@ -157,10 +149,6 @@ class connection {
 	 */
 	virtual std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) = 0;
 
-	// - query
-	// - query_and_fetch_one
-	// - query_and_fetch
-	// - tables
 
 	/**
 	 * Begin a database transaction.
@@ -186,7 +174,7 @@ class connection {
 	 * @return string
 	 */
 	static std::string quote_name(std::string_view str) {
-		if (!str.empty() && str.front() == QUOTE_CHARACTER && str.back() == QUOTE_CHARACTER) {
+		if (str.size() >= 2 && str.front() == QUOTE_CHARACTER && str.back() == QUOTE_CHARACTER) {
 			return std::string(str);
 		}
 
@@ -217,10 +205,6 @@ class connection {
 	 */
 	virtual std::string default_values_insert_clause() const { return "DEFAULT VALUES"; }
 
-	// - date_to_string
-	// - datetime_to_string
-	// - string_to_datetime
-	//
 
 	/**
 	 * Adds a limit clause to the SQL query.
@@ -230,12 +214,8 @@ class connection {
 	 * @param limit - maximum number of rows to return.
 	 * @return on return sql will contain a SQL query that will limit results to specified parameters
 	 */
-	virtual void limit(std::string& sql, long offset, long limit) const = 0;
+	virtual void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const = 0;
 
-	// - query_column_info
-	// - query_for_tables
-	// - set_encoding
-	// - native_database_types
 
 	/**
 	 * Specifies whether or not adapter can use LIMIT/ORDER clauses with DELETE & UPDATE operations

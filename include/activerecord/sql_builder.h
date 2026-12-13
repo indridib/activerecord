@@ -64,8 +64,8 @@ class sql_builder {
 		select_ = select;
 	}
 	void add_joins(std::string_view joins) { joins_ = joins; }
-	void set_limit(long limit) noexcept { limit_ = limit; }
-	void set_offset(long offset) noexcept { offset_ = offset; }
+	void set_limit(std::int64_t limit) noexcept { limit_ = limit; }
+	void set_offset(std::int64_t offset) noexcept { offset_ = offset; }
 
 	void add_where(std::string_view str_where, const attribute_vector& values) {
 		if (str_where.empty()) {
@@ -224,8 +224,8 @@ class sql_builder {
 	std::string order_{};
 	std::string group_{};
 	std::string having_{};
-	long limit_{ -1L };
-	long offset_{ -1L };
+	std::int64_t limit_{ -1 };
+	std::int64_t offset_{ -1 };
 
 	// for where
 	std::string where_{};
@@ -235,7 +235,6 @@ class sql_builder {
 	// for insert/update
 	string_vector keys_{};
 	mutable attribute_vector data_{}; // mutable for lazy initialization in const methods
-	std::string sequence_{};
 };
 
 
@@ -404,11 +403,11 @@ template <class T> class query : public sql_builder {
 	/*
 	 * Deletes all records matching the current query scope.
 	 */
-	long delete_all() {
+	std::size_t delete_all() {
 		query<T> scoped_query{ *this };
 		scoped_query.remove();
 		auto stmt{ scoped_query.connection_->query(scoped_query.to_string(), scoped_query.get_bind_values()) };
-		return static_cast<long>(stmt->affected_rows());
+		return stmt->affected_rows();
 	}
 
 	/*
@@ -527,11 +526,11 @@ template <class T> class query : public sql_builder {
 		return *this;
 	}
 
-	query& limit(long limit) {
+	query& limit(std::int64_t limit) {
 		set_limit(limit);
 		return *this;
 	}
-	query& offset(long offset) {
+	query& offset(std::int64_t offset) {
 		set_offset(offset);
 		return *this;
 	}

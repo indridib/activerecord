@@ -247,7 +247,7 @@ std::unique_ptr<statement> sqlite_adapter::query(const std::string& sql, const a
 	return stmt;
 }
 
-void sqlite_adapter::limit(std::string& sql, long offset, long limit) const {
+void sqlite_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t limit) const {
 	if (limit >= 0) {
 		sql += " LIMIT " + std::to_string(limit);
 	} else if (offset >= 0) {

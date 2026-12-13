@@ -370,7 +370,7 @@ std::unique_ptr<statement> mysql_adapter::query(const std::string& sql, const at
 	return stmt;
 }
 
-void mysql_adapter::limit(std::string& sql, long offset, long limit) const {
+void mysql_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t limit) const {
 	if (limit >= 0) {
 		sql += " LIMIT " + std::to_string(limit);
 	} else if (offset >= 0) {

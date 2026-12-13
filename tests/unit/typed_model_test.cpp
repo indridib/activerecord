@@ -71,7 +71,7 @@ class typed_test_connection : public connection {
 	void commit() override {}
 	void rollback() override {}
 
-	void limit(std::string& sql, long offset, long limit) const override {
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override {
 		if (limit >= 0) {
 			sql += std::format(" LIMIT {}", limit);
 			if (offset >= 0) {
@@ -483,6 +483,19 @@ TEST_F(TypedModelTest, CountReturnsInt64WithoutNarrowing) {
 	row["COUNT(*)"] = std::int64_t{ 3'000'000'000 };
 	connection_->queue(std::make_unique<typed_test_statement>(std::vector<attribute_map>{ row }));
 	EXPECT_EQ(std::int64_t{ 3'000'000'000 }, query<typed_user>().count());
+}
+
+TEST_F(TypedModelTest, DeleteAllReturnsTheAffectedRowCount) {
+	static_assert(std::same_as<decltype(query<typed_user>().delete_all()), std::size_t>);
+	const std::size_t rows{ 3'000'000'000U };
+	connection_->queue(std::make_unique<typed_test_statement>(std::vector<attribute_map>{}, rows));
+	EXPECT_EQ(rows, query<typed_user>().delete_all());
+}
+
+TEST_F(TypedModelTest, LimitAndOffsetAreSixtyFourBit) {
+	(void)query<typed_user>().limit(int32_max + 1).offset(int32_max + 2).all();
+	EXPECT_EQ(std::format("SELECT * FROM `users` LIMIT {} OFFSET {}", int32_max + 1, int32_max + 2),
+			  connection_->last_sql);
 }
 
 TEST_F(TypedModelTest, FindPicksTheOverloadForItsArgument) {

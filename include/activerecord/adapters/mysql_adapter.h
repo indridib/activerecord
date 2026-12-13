@@ -26,7 +26,7 @@ namespace ar {
  */
 class mysql_statement : public statement {
   public:
-	mysql_statement(MYSQL* db);
+	explicit mysql_statement(MYSQL* db);
 	~mysql_statement() override;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
@@ -66,7 +66,7 @@ class mysql_adapter : public connection {
 	~mysql_adapter() override;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
-	void limit(std::string& sql, long offset, long limit) const override;
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;
 	std::size_t insert_id() const override;
 	void begin_transaction() override;
 	void commit() override;

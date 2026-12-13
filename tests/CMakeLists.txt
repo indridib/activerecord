@@ -90,6 +90,13 @@ if(AR_SQLITE OR AR_MYSQL OR AR_POSTGRES OR AR_MSSQL)
     )
   endif()
 
+  # SQL Server Unicode tests
+  if(AR_MSSQL)
+    list(APPEND INTEGRATION_TEST_SOURCES
+      integration/mssql_unicode_test.cpp
+    )
+  endif()
+
   add_executable(integration_tests ${INTEGRATION_TEST_SOURCES})
 
   target_link_libraries(integration_tests PRIVATE

@@ -46,7 +46,10 @@ user.save();
 
 Include the tracking columns in your struct and `columns()` definition. That's all — `typed_model<T>` enables tracking by default:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
 struct User : ar::typed_model<User> {
     static constexpr auto table_name{"users"};
     static constexpr auto primary_key{"id"};
@@ -67,7 +70,9 @@ struct User : ar::typed_model<User> {
         );
     }
 };
+```
 
+```cpp
 User user;
 user.name = "Alice";
 user.save();
@@ -78,7 +83,10 @@ user.save();
 
 Disable tracking per model with the second template parameter:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
 struct ImportRecord : ar::typed_model<ImportRecord, false> {
     static constexpr auto table_name{"import_records"};
     static constexpr auto primary_key{"id"};

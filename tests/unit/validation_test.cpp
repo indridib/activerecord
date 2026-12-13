@@ -45,7 +45,7 @@ class validation_test_connection : public connection {
 	void commit() override {}
 	void rollback() override {}
 
-	void limit(std::string& sql, long offset, long limit) const override {
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override {
 		if (limit >= 0) {
 			sql += std::format(" LIMIT {}", limit);
 			if (offset >= 0) {

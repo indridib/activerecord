@@ -10,6 +10,7 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/sql_builder.h>
+#include <cstdint>
 #include <format>
 #include <gtest/gtest.h>
 #include <string>
@@ -24,7 +25,7 @@ class mock_connection : public connection {
   public:
 	std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override { return nullptr; }
 
-	void limit(std::string& sql, long offset, long limit) const override {
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override {
 		if (limit >= 0) {
 			sql += " LIMIT " + std::to_string(limit);
 			if (offset >= 0) {
@@ -206,6 +207,16 @@ TEST(SqlBuilderTest, SelectWithLimitAndOffset) {
 	EXPECT_NE(std::string::npos, sql.find("OFFSET 20"));
 }
 
+TEST(SqlBuilderTest, LimitAndOffsetAboveInt32) {
+	auto conn = std::make_shared<mock_connection>();
+	sql_builder builder(conn, "users");
+	constexpr std::int64_t limit{ std::int64_t{ INT32_MAX } + 1 };
+	constexpr std::int64_t offset{ std::int64_t{ INT32_MAX } + 2 };
+	builder.set_limit(limit);
+	builder.set_offset(offset);
+	EXPECT_EQ("SELECT * FROM `users` LIMIT 2147483648 OFFSET 2147483649", builder.to_string());
+}
+
 TEST(SqlBuilderTest, CompleteSelectQuery) {
 	auto conn = std::make_shared<mock_connection>();
 	sql_builder builder(conn, "users");
@@ -378,7 +389,7 @@ TEST(SqlBuilderTest, DmlOmitsOrderOnNonAcceptingAdapter) {
 namespace {
 
 // Builds the same DELETE and UPDATE with the given bounds; -1 means unset.
-void expect_dml_bounds_throw(const config::connection_ptr& conn, long limit, long offset) {
+void expect_dml_bounds_throw(const config::connection_ptr& conn, std::int64_t limit, std::int64_t offset) {
 	sql_builder remove(conn, "users");
 	remove.remove();
 	remove.set_limit(limit);

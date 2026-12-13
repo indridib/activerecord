@@ -27,7 +27,7 @@ namespace ar {
  */
 class mssql_statement : public statement {
   public:
-	mssql_statement(SQLHDBC dbc);
+	explicit mssql_statement(SQLHDBC dbc);
 	~mssql_statement() override;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
@@ -67,7 +67,7 @@ class mssql_adapter : public connection {
 	~mssql_adapter() override;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
-	void limit(std::string& sql, long offset, long limit) const override;
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;
 	std::size_t insert_id() const override;
 	void begin_transaction() override;
 	void commit() override;

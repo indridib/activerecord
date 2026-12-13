@@ -10,6 +10,7 @@ Models without a `validations()` method are unaffected — they save without any
 
 Add a `static validations()` method that returns `ar::validate(...)` with one or more rules:
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/typed_model.h>
 #include <activerecord/validations.h>
@@ -59,7 +60,7 @@ The `validations()` method follows the same pattern as `columns()` — it return
 Checks that the attribute exists, is not null, and (for strings) is not empty.
 
 ```cpp
-ar::presence("name")
+ar::presence("name");
 ```
 
 Error message: `"can't be blank"`
@@ -69,9 +70,9 @@ Error message: `"can't be blank"`
 Checks string length against minimum and/or maximum bounds. Skipped if the attribute is missing or null (use `presence` to require it).
 
 ```cpp
-ar::length("name", {.min = 2, .max = 100})
-ar::length("bio", {.max = 500})          // no minimum
-ar::length("code", {.min = 6})           // no maximum
+ar::length("name", {.min = 2, .max = 100});
+ar::length("bio", {.max = 500});          // no minimum
+ar::length("code", {.min = 6});           // no maximum
 ```
 
 Error messages:
@@ -85,8 +86,8 @@ Both `.min` and `.max` are optional. If omitted, that bound is not checked.
 Checks that the attribute's string value matches a `std::regex` pattern. Skipped if the attribute is missing or null.
 
 ```cpp
-ar::format("email", std::regex{R"(^.+@.+$)"})
-ar::format("zip", std::regex{R"(^\d{5}$)"}, "must be a 5-digit ZIP code")
+ar::format("email", std::regex{R"(^.+@.+$)"});
+ar::format("zip", std::regex{R"(^\d{5}$)"}, "must be a 5-digit ZIP code");
 ```
 
 Default error message: `"is invalid"`. Pass a third argument to customize it.
@@ -100,7 +101,7 @@ ar::numericality("age", {
     .greater_than = 0,
     .less_than_or_equal_to = 150,
     .only_integer = true
-})
+});
 ```
 
 Available options (all optional):
@@ -236,7 +237,10 @@ user.errors().count();    // 0
 
 If a `typed_model<T>` does not define a `validations()` method, `is_valid()` always returns `true` and `save()` proceeds directly to the database. No rules are run: the check is resolved at compile time with `if constexpr`. `save()` still copies the struct members into the attribute map and clears old errors first, as it does for every typed model.
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
 struct SimpleUser : ar::typed_model<SimpleUser> {
     static constexpr auto table_name{"users"};
     static constexpr auto primary_key{"id"};

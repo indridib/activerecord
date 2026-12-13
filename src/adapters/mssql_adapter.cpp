@@ -25,6 +25,7 @@
 #include <sqlext.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 
 namespace ar {
@@ -51,6 +52,144 @@ static void check_odbc_error(SQLRETURN ret, SQLSMALLINT handle_type, SQLHANDLE h
 }
 
 namespace {
+// Strings cross ODBC as UTF-16 in char16_t buffers. A unixODBC built with a 4-byte SQLWCHAR is not supported.
+static_assert(sizeof(SQLWCHAR) == sizeof(char16_t), "SQLWCHAR must be a UTF-16 code unit");
+
+std::u16string to_wide(std::string_view text) {
+	constexpr std::array<char32_t, 5> min_value{ 0, 0, 0x80, 0x800, 0x10000 };
+	std::u16string wide;
+	wide.reserve(text.size());
+	for (std::size_t i{ 0 }; i < text.size();) {
+		const auto lead{ static_cast<unsigned char>(text[i]) };
+		std::size_t length{ 0 };
+		char32_t code{ 0 };
+		if (lead < 0x80) {
+			length = 1;
+			code = lead;
+		} else if ((lead & 0xE0) == 0xC0) {
+			length = 2;
+			code = lead & 0x1Fu;
+		} else if ((lead & 0xF0) == 0xE0) {
+			length = 3;
+			code = lead & 0x0Fu;
+		} else if ((lead & 0xF8) == 0xF0) {
+			length = 4;
+			code = lead & 0x07u;
+		} else {
+			throw ex::activerecord("Invalid UTF-8 in a string parameter at byte {}", i);
+		}
+		if (text.size() - i < length) {
+			throw ex::activerecord("Invalid UTF-8 in a string parameter at byte {}", i);
+		}
+		for (std::size_t k{ 1 }; k < length; ++k) {
+			const auto next{ static_cast<unsigned char>(text[i + k]) };
+			if ((next & 0xC0) != 0x80) {
+				throw ex::activerecord("Invalid UTF-8 in a string parameter at byte {}", i);
+			}
+			code = (code << 6) | (next & 0x3Fu);
+		}
+		if (code < min_value[length] || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF)) {
+			throw ex::activerecord("Invalid UTF-8 in a string parameter at byte {}", i);
+		}
+		if (code >= 0x10000) {
+			code -= 0x10000;
+			wide += static_cast<char16_t>(0xD800 + (code >> 10));
+			wide += static_cast<char16_t>(0xDC00 + (code & 0x3FF));
+		} else {
+			wide += static_cast<char16_t>(code);
+		}
+		i += length;
+	}
+	return wide;
+}
+
+// An unpaired surrogate becomes U+FFFD, so text already stored can always be read.
+std::string to_utf8(std::u16string_view wide) {
+	std::string text;
+	text.reserve(wide.size());
+	for (std::size_t i{ 0 }; i < wide.size(); ++i) {
+		char32_t code{ wide[i] };
+		if (code >= 0xD800 && code <= 0xDBFF && i + 1 < wide.size() && wide[i + 1] >= 0xDC00 && wide[i + 1] <= 0xDFFF) {
+			code = 0x10000 + ((code - 0xD800) << 10) + (wide[i + 1] - 0xDC00);
+			++i;
+		} else if (code >= 0xD800 && code <= 0xDFFF) {
+			code = 0xFFFD;
+		}
+		if (code < 0x80) {
+			text += static_cast<char>(code);
+		} else if (code < 0x800) {
+			text += static_cast<char>(0xC0 | (code >> 6));
+			text += static_cast<char>(0x80 | (code & 0x3F));
+		} else if (code < 0x10000) {
+			text += static_cast<char>(0xE0 | (code >> 12));
+			text += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+			text += static_cast<char>(0x80 | (code & 0x3F));
+		} else {
+			text += static_cast<char>(0xF0 | (code >> 18));
+			text += static_cast<char>(0x80 | ((code >> 12) & 0x3F));
+			text += static_cast<char>(0x80 | ((code >> 6) & 0x3F));
+			text += static_cast<char>(0x80 | (code & 0x3F));
+		}
+	}
+	return text;
+}
+
+std::string sql_state(SQLSMALLINT handle_type, SQLHANDLE handle) {
+	std::array<SQLCHAR, 6> state{};
+	SQLINTEGER native_error{ 0 };
+	SQLSMALLINT text_length{ 0 };
+	SQLGetDiagRec(handle_type, handle, 1, state.data(), &native_error, nullptr, 0, &text_length);
+	return reinterpret_cast<const char*>(state.data());
+}
+
+bool is_character_type(SQLSMALLINT data_type) {
+	switch (data_type) {
+	case SQL_CHAR:
+	case SQL_VARCHAR:
+	case SQL_LONGVARCHAR:
+	case SQL_WCHAR:
+	case SQL_WVARCHAR:
+	case SQL_WLONGVARCHAR:
+		return true;
+	default:
+		return false;
+	}
+}
+
+// Reads a character column in parts. Every value must end with SQL_SUCCESS and a valid length.
+attribute read_text(SQLHSTMT stmt, SQLUSMALLINT column_index) {
+	std::array<char16_t, 1024> chunk{};
+	constexpr SQLLEN chunk_bytes{ static_cast<SQLLEN>(sizeof(chunk)) };
+	constexpr SQLLEN capacity{ chunk_bytes - static_cast<SQLLEN>(sizeof(char16_t)) };
+	std::u16string wide;
+	bool truncated{ false };
+	while (true) {
+		SQLLEN indicator{ 0 };
+		const SQLRETURN ret{ SQLGetData(stmt, column_index, SQL_C_WCHAR, chunk.data(), chunk_bytes, &indicator) };
+		if (ret == SQL_SUCCESS) {
+			if (indicator == SQL_NULL_DATA && !truncated) {
+				return {};
+			}
+			if (indicator < (truncated ? 1 : 0) || indicator > capacity || indicator % 2 != 0) {
+				break;
+			}
+			wide.append(chunk.data(), static_cast<std::size_t>(indicator) / 2);
+			return { to_utf8(wide) };
+		}
+		if (ret == SQL_SUCCESS_WITH_INFO && sql_state(SQL_HANDLE_STMT, stmt) == "01004" &&
+			(indicator == SQL_NO_TOTAL || (indicator > capacity && indicator % 2 == 0))) {
+			wide.append(chunk.data(), static_cast<std::size_t>(capacity) / 2);
+			truncated = true;
+			continue;
+		}
+		if (ret == SQL_ERROR) {
+			check_odbc_error(ret, SQL_HANDLE_STMT, stmt, "SQLGetData failed");
+		}
+		break;
+	}
+	throw ex::activerecord("Column {}: SQLGetData returned an incomplete or invalid text value", column_index);
+}
+
 std::string normalize_mssql_datetime(std::string value) {
 	for (char& c : value) {
 		if (c == 'T') {
@@ -131,7 +270,7 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 		std::vector<SQLLEN> indicators(values.size());
 		std::vector<SQLBIGINT> int_values(values.size());
 		std::vector<double> double_values(values.size());
-		std::vector<std::string> string_values(values.size());
+		std::vector<std::u16string> string_values(values.size());
 
 		for (size_t i = 0; i < values.size(); ++i) {
 			SQLUSMALLINT param_number{ static_cast<SQLUSMALLINT>(i + 1) };
@@ -144,14 +283,17 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 									   &indicators[i]);
 				break;
 
-			case type_string:
-				string_values[i] = param.as_string();
-				indicators[i] = SQL_NTS;
-				ret = SQLBindParameter(stmt_, param_number, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_VARCHAR,
-									   static_cast<SQLULEN>(string_values[i].length()), 0,
-									   (SQLPOINTER)string_values[i].c_str(),
-									   static_cast<SQLLEN>(string_values[i].length()), &indicators[i]);
+			case type_string: {
+				constexpr std::size_t max_bounded_units{ 4000 }; // longer values bind as NVARCHAR(MAX), size 0
+				string_values[i] = to_wide(param.as_string());
+				const std::size_t units{ string_values[i].size() };
+				const SQLULEN column_size{ units == 0 ? 1 : (units > max_bounded_units ? 0 : units) };
+				indicators[i] = static_cast<SQLLEN>(units * sizeof(char16_t));
+				ret = SQLBindParameter(stmt_, param_number, SQL_PARAM_INPUT, SQL_C_WCHAR, SQL_WVARCHAR, column_size, 0,
+									   string_values[i].data(), static_cast<SQLLEN>((units + 1) * sizeof(char16_t)),
+									   &indicators[i]);
 				break;
+			}
 
 			case type_integer:
 				int_values[i] = param.as_integer();
@@ -289,8 +431,11 @@ attribute mssql_statement::field_as_attribute(SQLHSTMT stmt, unsigned short colu
 	if (ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO) {
 		return {};
 	}
+	if (is_character_type(data_type)) {
+		return read_text(stmt, column_index);
+	}
 
-	// Read text data in chunks to avoid fixed-size truncation.
+	// Read the text form of other types in chunks to avoid fixed-size truncation.
 	SQLLEN indicator{ 0 };
 	std::string value_str;
 	value_str.reserve(128);
@@ -339,12 +484,6 @@ attribute mssql_statement::field_as_attribute(SQLHSTMT stmt, unsigned short colu
 	case SQL_TYPE_TIME:
 		return { datetime::parse(std::string("1970-01-01 ") + normalize_mssql_datetime(value_str)) };
 
-	case SQL_CHAR:
-	case SQL_VARCHAR:
-	case SQL_LONGVARCHAR:
-	case SQL_WCHAR:
-	case SQL_WVARCHAR:
-	case SQL_WLONGVARCHAR:
 	default:
 		return { value_str };
 	}
@@ -434,7 +573,7 @@ std::unique_ptr<statement> mssql_adapter::query(const std::string& sql, const at
 	return stmt;
 }
 
-void mssql_adapter::limit(std::string& sql, long offset, long limit) const {
+void mssql_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t limit) const {
 	// SQL Server 2012+ uses OFFSET ... ROWS FETCH NEXT ... ROWS ONLY
 	// This requires an ORDER BY clause
 	if (offset >= 0 || limit >= 0) {
@@ -517,9 +656,9 @@ std::string mssql_adapter::column_type_sql(const column_schema& column) const {
 	case column_type::boolean:
 		return "BIT";
 	case column_type::string:
-		return std::format("VARCHAR({})", column.length);
+		return std::format("NVARCHAR({})", column.length);
 	case column_type::text:
-		return "VARCHAR(MAX)";
+		return "NVARCHAR(MAX)";
 	}
 	throw ex::activerecord("Column {}: invalid column type", column.name);
 }
@@ -537,21 +676,20 @@ bool mssql_adapter::table_exists(std::string_view name) {
 }
 
 void mssql_adapter::check_table(const table_schema& schema) const {
-	constexpr std::size_t max_varchar{ 8000 };
-	constexpr std::size_t max_indexed_varchar{ 1700 }; // nonclustered index key bytes
+	// SQL Server rejects a longer NVARCHAR or a unique NVARCHAR(MAX) in CREATE TABLE itself. These checks
+	// cover what it accepts with a warning (an over-long key) or rejects after the table exists (CREATE INDEX).
+	constexpr std::size_t max_key_units{ 850 }; // 1700-byte nonclustered index key
 	for (const column_schema& column : schema.columns) {
-		const bool keyed{ column.name != schema.primary_key && (column.index || column.unique) };
-		if (column.type == column_type::string && column.length > max_varchar) {
-			throw ex::activerecord("Table {}, column {}: SQL Server VARCHAR holds at most {} characters", schema.name,
-								   column.name, max_varchar);
+		if (column.name == schema.primary_key) {
+			continue;
 		}
-		if (keyed && column.type == column_type::text) {
-			throw ex::activerecord("Table {}, column {}: SQL Server cannot index or make unique a VARCHAR(MAX) column",
-								   schema.name, column.name);
+		if (column.index && column.type == column_type::text) {
+			throw ex::activerecord("Table {}, column {}: SQL Server cannot index an NVARCHAR(MAX) column", schema.name,
+								   column.name);
 		}
-		if (keyed && column.type == column_type::string && column.length > max_indexed_varchar) {
-			throw ex::activerecord("Table {}, column {}: SQL Server indexes VARCHAR of at most {} characters",
-								   schema.name, column.name, max_indexed_varchar);
+		if ((column.index || column.unique) && column.type == column_type::string && column.length > max_key_units) {
+			throw ex::activerecord("Table {}, column {}: SQL Server indexes NVARCHAR of at most {} UTF-16 units",
+								   schema.name, column.name, max_key_units);
 		}
 	}
 }

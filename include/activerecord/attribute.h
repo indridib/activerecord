@@ -66,24 +66,33 @@ class attribute {
 	attribute(double value) : data_(value) {}
 	attribute(const datetime& value) : data_(value) {}
 
-	attribute_type type() const { return static_cast<attribute_type>(data_.index()); }
+	attribute_type type() const noexcept { return static_cast<attribute_type>(data_.index()); }
 
-	bool is_null() const { return std::holds_alternative<std::monostate>(data_); }
+	bool is_null() const noexcept { return std::holds_alternative<std::monostate>(data_); }
 
 	std::string as_string() const { return std::get<std::string>(data_); }
 	bool as_bool() const { return std::get<bool>(data_); }
 	int64_t as_integer() const { return std::get<int64_t>(data_); }
 	double as_real() const { return std::get<double>(data_); }
+	/**
+	 * Returns the value as a datetime: an integer is a Unix timestamp, a string is parsed, and NULL gives the epoch.
+	 * @throws std::invalid_argument for a bool or floating-point value
+	 */
 	datetime as_date() const {
-		if (std::holds_alternative<datetime>(data_)) {
-			return std::get<datetime>(data_);
-		} else if (std::holds_alternative<int64_t>(data_)) {
-			// Database stored as Unix timestamp
-			return datetime{ static_cast<std::time_t>(std::get<int64_t>(data_)) };
-		} else if (std::holds_alternative<std::string>(data_)) {
+		switch (type()) {
+		case type_null:
+			return datetime{};
+		case type_string:
 			return datetime::parse(std::get<std::string>(data_));
+		case type_integer:
+			return datetime{ static_cast<std::time_t>(std::get<int64_t>(data_)) };
+		case type_date:
+			return std::get<datetime>(data_);
+		case type_decimal:
+		case type_bool:
+			break;
 		}
-		return datetime{}; // Return empty datetime for other types
+		throw std::invalid_argument("Unable to convert a bool or floating-point attribute to a datetime");
 	}
 
 	/**

@@ -28,12 +28,12 @@ class datetime {
   public:
 	// Constructors
 	datetime() = default;
-	datetime(std::time_t t) : timestamp_(t) {}
-	datetime(const std::string& date_str);
+	explicit datetime(std::time_t t) : timestamp_(t) {}
+	explicit datetime(const std::string& date_str);
 	datetime(int year, int month, int day, int hour = 0, int min = 0, int sec = 0);
 
 	// Accessors
-	std::time_t timestamp() const { return timestamp_; }
+	std::time_t timestamp() const noexcept { return timestamp_; }
 
 	// Formatting
 	std::string to_string() const;		// Format as "YYYY-MM-DD HH:MM:SS"
@@ -53,12 +53,12 @@ class datetime {
 	static datetime parse(const std::string& str); // Parse from string
 
 	// Comparison operators
-	bool operator==(const datetime& other) const { return timestamp_ == other.timestamp_; }
-	bool operator!=(const datetime& other) const { return timestamp_ != other.timestamp_; }
-	bool operator<(const datetime& other) const { return timestamp_ < other.timestamp_; }
-	bool operator<=(const datetime& other) const { return timestamp_ <= other.timestamp_; }
-	bool operator>(const datetime& other) const { return timestamp_ > other.timestamp_; }
-	bool operator>=(const datetime& other) const { return timestamp_ >= other.timestamp_; }
+	bool operator==(const datetime& other) const noexcept { return timestamp_ == other.timestamp_; }
+	bool operator!=(const datetime& other) const noexcept { return timestamp_ != other.timestamp_; }
+	bool operator<(const datetime& other) const noexcept { return timestamp_ < other.timestamp_; }
+	bool operator<=(const datetime& other) const noexcept { return timestamp_ <= other.timestamp_; }
+	bool operator>(const datetime& other) const noexcept { return timestamp_ > other.timestamp_; }
+	bool operator>=(const datetime& other) const noexcept { return timestamp_ >= other.timestamp_; }
 
   private:
 	std::time_t timestamp_{ 0 };

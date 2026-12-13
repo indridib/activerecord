@@ -369,7 +369,7 @@ std::unique_ptr<statement> postgres_adapter::query(const std::string& sql, const
 	return stmt;
 }
 
-void postgres_adapter::limit(std::string& sql, long offset, long limit) const {
+void postgres_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t limit) const {
 	if (limit >= 0) {
 		sql += " LIMIT " + std::to_string(limit);
 	}

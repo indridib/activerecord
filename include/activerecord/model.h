@@ -619,13 +619,13 @@ class model {
 	 * @param bool inValidate - set to true or false depending on if you want the validators to run or not
 	 * @return bool - true if the model was saved to the database otherwise false
 	 */
-	bool insert(bool inValidate = true) {
+	bool insert(bool should_validate = true) {
 		verify_not_readonly("insert");
 
 		if (!is_dirty()) {
 			return true;
 		}
-		if (inValidate && !validate()) {
+		if (should_validate && !validate()) {
 			return false;
 		}
 

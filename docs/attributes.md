@@ -76,9 +76,9 @@ name.as_integer();  // throws — it's a string, not an integer
 | `as_integer()` | `int64_t` | Yes |
 | `as_real()` | `double` | Yes |
 | `as_bool()` | `bool` | Yes |
-| `as_date()` | `ar::datetime` | No — see below |
+| `as_date()` | `ar::datetime` | For bool and double — see below |
 
-`as_date()` is lenient about the stored type. It accepts a `datetime`, an integer (Unix timestamp) or a string, which it parses; a string it cannot parse throws `std::invalid_argument`. Parsing does not check the calendar: `"2024-02-31"` becomes 2024-03-02. An empty string, and any other type (null, bool, double), return a default `datetime` without throwing: its `timestamp()` is 0 and its `to_string()` is empty:
+`as_date()` is lenient about the stored type. It accepts a `datetime`, an integer (Unix timestamp) or a string, which it parses; a string it cannot parse throws `std::invalid_argument`. Parsing does not check the calendar: `"2024-02-31"` becomes 2024-03-02. An empty string and null return a default `datetime` without throwing: its `timestamp()` is 0 and its `to_string()` is empty. A bool or double throws `std::invalid_argument`:
 
 ```cpp
 ar::attribute ts = int64_t(1718451000);
@@ -152,6 +152,7 @@ ar::attribute also_null(nullptr); // const char* nullptr
 
 Two collection types are used throughout the library:
 
+<!-- doc-example: skip — lists the two collection types, not code -->
 ```cpp
 ar::attribute_map   // std::map<std::string, attribute> — column name → value
 ar::attribute_vector // std::vector<attribute> — ordered list (bind values)
@@ -210,8 +211,18 @@ a < b;   // true
 a == b;  // false
 ```
 
-### Database Storage
+### Database Storage and Time Zones
 
-Every adapter writes `datetime` as a Unix timestamp, so store it in an integer column: INTEGER on SQLite, BIGINT on MySQL, PostgreSQL and MS-SQL. `as_date()` and `datetime` members of `typed_model<T>` convert the integer back.
+This is the reference for how dates are stored and read; other pages link here.
 
-On MySQL, PostgreSQL and MS-SQL, native date/time columns (DATETIME, TIMESTAMP and similar) can be read; their values arrive as `datetime`. Writing a `datetime` to them is not supported yet. SQLite has no native date/time type: a column declared DATETIME stores the integer timestamp and reads back as `datetime`, and date text in it is parsed.
+**Storage.** Every adapter writes a `datetime` as a Unix timestamp, so store it in an integer column: INTEGER on SQLite, BIGINT on MySQL, PostgreSQL and SQL Server. `create_table` makes such columns for `datetime` members. `as_date()` and `datetime` members of `typed_model<T>` convert the integer back.
+
+**Native date/time columns** (DATETIME, TIMESTAMP and similar) on MySQL, PostgreSQL and SQL Server can be read: their values arrive as `datetime`. Writing a `datetime` to them is not supported. The library sends the integer, and depending on the server and its settings, the server may convert it, warn, or reject it. On SQL Server, `TIMESTAMP` is a row version, not a date. SQLite has no native date/time type: a column declared DATETIME stores the integer timestamp and reads back as `datetime`, and date text in it is parsed.
+
+**Time zones.** A `datetime`'s components (year to second, `to_string()` and the constructors) are in the process's local time zone. Reading a native column gives wall-clock components, which are interpreted in that local zone:
+
+- MySQL `DATETIME`, PostgreSQL `timestamp` (without time zone) and SQL Server `datetime`/`datetime2` carry no zone; their components are used as they are.
+- MySQL `TIMESTAMP` and PostgreSQL `timestamptz` are rendered by the server in the database session's time zone, and any offset in the text is dropped, as it is for SQL Server `datetimeoffset`. If the session zone differs from the process's, the resulting instant can differ.
+- In the hour repeated when daylight saving time ends, a wall-clock time is ambiguous, so the instant read back may be an hour off.
+
+Integer columns avoid all of this: they store the instant itself.

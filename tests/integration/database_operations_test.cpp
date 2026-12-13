@@ -437,8 +437,8 @@ TEST_P(DatabaseOperationsTest, QueryDeleteAllWithWhere) {
 	conn->query("INSERT INTO users (name, age) VALUES (?, ?)", { "C", 40 });
 
 	query<User> q;
-	const long deleted{ q.where("age >= ?", 30).delete_all() };
-	EXPECT_EQ(2, deleted);
+	const std::size_t deleted{ q.where("age >= ?", 30).delete_all() };
+	EXPECT_EQ(2U, deleted);
 
 	query<User> remaining;
 	EXPECT_EQ(1, remaining.count());

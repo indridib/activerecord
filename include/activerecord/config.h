@@ -85,7 +85,7 @@ class config {
 	 *					   default connection if no name is provided.
 	 * @throws - exception if not found.
 	 */
-	connection_ptr get_connection(std::string_view con_name) {
+	connection_ptr get_connection(std::string_view con_name) const {
 		auto iter{ connections_.end() };
 		if (!con_name.empty()) {
 			iter = connections_.find(std::string(con_name));
@@ -105,7 +105,7 @@ class config {
 	 * @return connection - a reference to the default connection.
 	 * @throws - exception if no default connection can be found.
 	 */
-	connection_ptr get_connection() { return get_connection(default_connection_); }
+	connection_ptr get_connection() const { return get_connection(default_connection_); }
 
   private:
 	config() = default;

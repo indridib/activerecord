@@ -168,6 +168,11 @@ mssql://sa:password@localhost:1433/mydb
 
 - Uses ODBC.
 - Pagination uses `OFFSET ... ROWS FETCH NEXT ... ROWS ONLY` syntax (requires ORDER BY).
+- **Unicode:** string values are sent and read as UTF-16, converted from and to the library's UTF-8. A string parameter that is not valid UTF-8 throws `ar::ex::activerecord` before the statement runs. Reading never fails on stored text: a lone UTF-16 surrogate reads as U+FFFD.
+- Tables created by the library use `NVARCHAR(n)` and `NVARCHAR(MAX)`; `n` counts UTF-16 units, so an emoji takes two. The column gets the database's collation. `LEN` and `SUBSTRING` count a character outside the Basic Multilingual Plane (such as an emoji) as one only under a supplementary-character-aware collation (`_SC`, or a version 140 collation), otherwise as two.
+- An indexed or unique string column holds at most 850 UTF-16 units (a 1700-byte index key), and a `text` column cannot be indexed; `create_table` checks both before any SQL is sent.
+- SQL text and column names are sent as narrow strings: pass non-ASCII values as bound parameters (`?`), not inside the SQL.
+- **Existing tables** are not changed. A `VARCHAR` column still works, but characters outside its code page become `?`. Non-ASCII text that 0.x versions wrote may be correct, garbled, or already replaced with `?`, depending on the client code page; changing the column to `NVARCHAR` does not repair it.
 
 ---
 
@@ -180,6 +185,8 @@ Most differences are handled internally by the library. For reference:
 | Empty INSERT clause | `DEFAULT VALUES` | `() VALUES()` | `DEFAULT VALUES` | `DEFAULT VALUES` |
 | Datetime storage | INTEGER (Unix timestamp) | BIGINT (Unix timestamp) | BIGINT (Unix timestamp) | BIGINT (Unix timestamp) |
 | Native date/time columns | None (a DATETIME column stores the integer) | Read only | Read only | Read only |
+
+Dates are stored as integers on every adapter; see [Database Storage and Time Zones](attributes.md#database-storage-and-time-zones) for reading native columns and for time zones.
 | Auto-increment key | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGINT AUTO_INCREMENT` | `BIGSERIAL` | `BIGINT IDENTITY(1,1)` |
 | ORDER BY and LIMIT in UPDATE/DELETE | Throws on LIMIT; ORDER BY ignored | Yes | Throws on LIMIT; ORDER BY ignored | Throws on LIMIT; ORDER BY ignored |
 | OFFSET in UPDATE/DELETE | Throws | Throws | Throws | Throws |

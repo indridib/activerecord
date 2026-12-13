@@ -24,7 +24,7 @@ class mock_connection : public connection {
   public:
 	std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override { return nullptr; }
 
-	void limit(std::string& sql, long offset, long limit) const override {
+	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override {
 		if (limit >= 0) {
 			sql += " LIMIT " + std::to_string(limit);
 			if (offset >= 0) {

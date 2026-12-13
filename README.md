@@ -21,7 +21,7 @@ The library offers two model styles: a classic dynamic model with string-based a
 - **`std::ranges` compatible** — compose queries with views and pipelines
 - **Auto-timestamps & optimistic locking** — convention-based `created_at`, `updated_at`, `version`
 - **Parameter binding** — values are bound, never spliced into SQL, on every adapter. Pass untrusted input through `?` placeholders; `where()` fragments themselves are written as SQL
-- **Type-safe attribute system** — string, integer, float, bool, datetime, null
+- **Type-safe attribute system** — string, integer, float, bool, datetime, null; dates are stored as Unix timestamps and read in local time (see [Database Storage and Time Zones](docs/attributes.md#database-storage-and-time-zones))
 - **Dirty tracking** — only changed attributes are included in UPDATE statements
 - **Typed model validations** — declarative rules with per-attribute error collection
 - **Table creation** — `create_table<T>()` builds the table from a typed model, with column types, defaults, indexes and foreign keys
@@ -132,6 +132,7 @@ A quick taste of both model styles. For full details, see the [documentation](do
 
 ### Classic Model
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/adapters/sqlite_adapter.h>
 #include <activerecord/config.h>
@@ -147,27 +148,30 @@ class User : public ar::model {
     User() : model(st_table_name(), st_primary_key()) {}
 };
 
-ar::config::instance().set_connections({ { "default", std::make_shared<ar::sqlite_adapter>("app.db") } }, "default");
+int main() {
+    ar::config::instance().set_connections({ { "default", std::make_shared<ar::sqlite_adapter>("app.db") } }, "default");
 
-// The classic model does not describe its columns, so its table is described by hand (see docs/tables.md)
-ar::create_table({ .name = "users",
-                   .primary_key = "id",
-                   .columns = { { .name = "id" },
-                                { .name = "name", .type = ar::column_type::string, .length = 100 },
-                                { .name = "email", .type = ar::column_type::string, .length = 255 } } },
-                 { .if_not_exists = true });
+    // The classic model does not describe its columns, so its table is described by hand (see docs/tables.md)
+    ar::create_table({ .name = "users",
+                       .primary_key = "id",
+                       .columns = { { .name = "id" },
+                                    { .name = "name", .type = ar::column_type::string, .length = 100 },
+                                    { .name = "email", .type = ar::column_type::string, .length = 255 } } },
+                     { .if_not_exists = true });
 
-User alice;
-alice.set("name", "Alice");
-alice.set("email", "alice@example.com");
-alice.save();
+    User alice;
+    alice.set("name", "Alice");
+    alice.set("email", "alice@example.com");
+    alice.save();
 
-auto user = ar::query<User>().where("name = ?", "Alice").first_or_throw();
-std::cout << user.get("name").as_string() << '\n';
+    auto user = ar::query<User>().where("name = ?", "Alice").first_or_throw();
+    std::cout << user.get("name").as_string() << '\n';
+}
 ```
 
 ### typed_model\<T\>
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/adapters/sqlite_adapter.h>
 #include <activerecord/config.h>
@@ -192,17 +196,19 @@ struct User : ar::typed_model<User> {
     }
 };
 
-ar::config::instance().set_connections({ { "default", std::make_shared<ar::sqlite_adapter>("app.db") } }, "default");
-ar::create_table<User>({ .if_not_exists = true });   // the table comes from columns()
+int main() {
+    ar::config::instance().set_connections({ { "default", std::make_shared<ar::sqlite_adapter>("app.db") } }, "default");
+    ar::create_table<User>({ .if_not_exists = true });   // the table comes from columns()
 
-User bob;
-bob.name = "Bob";
-bob.email = "bob@example.com";
-bob.save();                                          // bob.id is set by the insert
+    User bob;
+    bob.name = "Bob";
+    bob.email = "bob@example.com";
+    bob.save();                                          // bob.id is set by the insert
 
-auto user = ar::query<User>().find(bob.id);
-user.email = "new@example.com";
-user.save();
+    auto user = ar::query<User>().find(bob.id);
+    user.email = "new@example.com";
+    user.save();
+}
 ```
 
 See the [documentation](docs/) for the full query API, validations, timestamps, optimistic locking, serialization, and more.
@@ -217,7 +223,7 @@ See the [documentation](docs/) for the full query API, validations, timestamps, 
   - **GCC** 14+ (Linux)
   - **Clang** 18+ (Linux)
 
-  These are the tested combinations; see [docs/compilers.md](docs/compilers.md).
+  These are the tested combinations; see [Supported Versions](docs/support.md#supported-versions) for platforms and database servers, and [Thread Safety](docs/support.md#thread-safety).
 - Git
 
 ### Running Tests
@@ -252,7 +258,7 @@ Use `-DCMAKE_CXX_COMPILER=clang++` for Clang. The `UBSAN_OPTIONS` setting is req
 
 ### Hardening Checks
 
-Compiler warnings and clang-tidy findings are errors in every build. [docs/hardening.md](docs/hardening.md) is the runbook for the full set of pre-release checks: MSVC, GCC and Clang builds, clang-tidy, and ASan + UBSan. It also logs every waived finding.
+Compiler warnings and clang-tidy findings are errors in every build. [docs/hardening.md](docs/hardening.md) is the runbook for the full set of pre-release checks: MSVC, GCC and Clang builds, clang-tidy, ASan + UBSan, and compiling the C++ examples in the docs. It also logs every waived finding.
 
 ## Conventions
 
@@ -275,7 +281,7 @@ Following Active Record conventions:
 
 - **Indexed storage:** migrate internal storage from `std::map<string, attribute>` to `std::vector<attribute>` with a shared column index, reducing per-instance memory and enabling bitset-based dirty tracking.
 
-- **Thread-safe transactions:** `ar::transaction` works on the shared connection, so another thread's queries on that connection run inside the same transaction and are committed or rolled back with it. Give each thread its own connection, or tie a transaction to the thread that started it.
+- **Thread-safe transactions:** `ar::transaction` works on the shared connection, so another thread's queries on that connection run inside the same transaction and are committed or rolled back with it (see [Thread Safety](docs/support.md#thread-safety)). Typed models could get their own connection per thread, or a transaction could be tied to the thread that started it.
 
 - **After 1.0, if worthwhile — reflection:** a `reflected_model<T>` that discovers struct members by itself, so most of the `columns()` mapping goes away. This would wait for C++26 reflection on all supported compilers, and happen only if users need it. `typed_model<T>` with `columns()` stays the supported model.
 

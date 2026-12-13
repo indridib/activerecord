@@ -2,15 +2,7 @@
 
 ## Supported Platforms and Compilers
 
-ActiveRecord C++ is built and tested on Windows and Linux. Every compiler below runs the full [hardening checks](hardening.md) before a release:
-
-| Platform | Compiler | Standard library |
-|----------|----------|------------------|
-| Windows | MSVC (Visual Studio 2022) | MSVC STL |
-| Linux | GCC 14+ | libstdc++ |
-| Linux | Clang 18+ | libstdc++ |
-
-Other platforms and compilers are not tested.
+ActiveRecord C++ is built and tested on Windows with MSVC (Visual Studio 2022) and on Linux with GCC 14 and Clang 18. [Supported Versions](support.md#supported-versions) lists every tested combination of platform, compiler and database server. Other platforms and compilers are not tested.
 
 ### Windows: MSVC (Microsoft Visual C++)
 

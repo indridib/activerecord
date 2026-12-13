@@ -17,6 +17,7 @@ This implements the project rule "We don't like warnings in our compiled code" (
 | 7 | MS-SQL (MSVC Release + Debug) | Windows | Builds (warnings are errors), `ctest` 100%, MS-SQL tests ran; only documented waivers skipped |
 | 8 | Installed package | WSL / Linux and Windows | `find_package(activerecord)` works from an install: the in-repo consumer configures, builds (warnings are errors) and runs; the config requires only the enabled adapters' packages |
 | 9 | vcpkg overlay port | WSL / Linux and Windows | `vcpkg install` through [ports/activerecord](../ports/activerecord) succeeds with no warning line on every row of the matrix, from this checkout and from the release tag; the consumer builds and runs against each install in Release and Debug |
+| 10 | Doc examples | WSL / Linux | Every `cpp` block in README.md and docs/ compiles or is skipped by a marker with a reason, and every public header compiles on its own; the script prints `OK`
 
 Checks 2-5 build with the MySQL and PostgreSQL adapters enabled, so they need the WSL database servers below. SQLite is always on. Do not run the Windows and WSL checks at the same time: both use the repo's `vcpkg/`, which allows one install at a time (the second waits on `vcpkg/.vcpkg-root`).
 
@@ -118,14 +119,15 @@ cmake --build ~/ar-build/clang && ctest --test-dir ~/ar-build/clang --output-on-
 
 ```bash
 cmake -S $R -B ~/ar-build/tidy $COMMON "$VCPKG_OPTS" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DAR_CLANG_TIDY=ON -DAR_MSSQL=ON
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DAR_CLANG_TIDY=ON -DAR_MSSQL=ON \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build ~/ar-build/tidy --clean-first 2>&1 | tee ~/ar-build/tidy.log
 ! grep -n "warning:" ~/ar-build/tidy.log    # must print nothing; exit status 0 means clean
 ```
 
 clang-tidy runs inline during compilation, and any finding fails the build. `set -o pipefail` (in the shared setup) keeps that failure visible through `tee`. The `grep` is a backstop for findings from checks that are not promoted to errors: it lists any it finds, and its exit status is 0 only when there are none. `--clean-first` makes sure every file is re-analyzed.
 
-Only this check adds `-DAR_MSSQL=ON`: it compiles the MS-SQL adapter, its example and the `AR_MSSQL` test code against unixODBC so clang-tidy analyzes them, and it never runs tests. Checks 2, 3 and 5 run `ctest` and leave MS-SQL out, because no SQL Server is reachable from WSL; MS-SQL behavior is tested on Windows (check 7).
+`CMAKE_EXPORT_COMPILE_COMMANDS` writes `compile_commands.json`, which check 10 reads. Only this check adds `-DAR_MSSQL=ON`: it compiles the MS-SQL adapter, its example and the `AR_MSSQL` test code against unixODBC so clang-tidy analyzes them, and it never runs tests. Checks 2, 3 and 5 run `ctest` and leave MS-SQL out, because no SQL Server is reachable from WSL; MS-SQL behavior is tested on Windows (check 7).
 
 Two limitations:
 - It only works with Ninja or Makefile generators. CMake's Visual Studio generator silently ignores `CMAKE_CXX_CLANG_TIDY`, so there is no Windows equivalent of this check.
@@ -184,11 +186,13 @@ cmake -S . -B "$AR\mssql" -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_F
 foreach ($cfg in "Release", "Debug") {
   cmake --build "$AR\mssql" --config $cfg; if ($LASTEXITCODE) { throw "build $cfg failed" }
   ctest --test-dir "$AR\mssql" -C $cfg --output-on-failure; if ($LASTEXITCODE) { throw "ctest $cfg failed" }
-  & "$AR\mssql\tests\$cfg\integration_tests.exe" --gtest_filter="AllAdapters/*/MSSQL" "--gtest_output=xml:$AR\MSSQL-$cfg.xml"
+  & "$AR\mssql\tests\$cfg\integration_tests.exe" --gtest_filter="AllAdapters/*/MSSQL:MssqlUnicodeTest.*" "--gtest_output=xml:$AR\MSSQL-$cfg.xml"
   if ($LASTEXITCODE) { throw "MSSQL tests $cfg failed" }
   python tools\check_adapter_tests.py "$AR\MSSQL-$cfg.xml" docs\hardening.md; if ($LASTEXITCODE) { throw "MSSQL check $cfg failed" }
 }
 ```
+
+The filter adds `MssqlUnicodeTest`, the SQL Server-only Unicode tests, so the report shows each of their cases too. Each records the database collation as a `collation` property in the XML.
 
 **Outage proof** (elevated PowerShell, from the repo root):
 
@@ -291,6 +295,22 @@ python3 $R/tools/check_vcpkg_port.py local ~/ar-build/port && python3 $R/tools/c
 
 The script builds the port and the consumer with `gcc-14` / `g++-14` unless `CC` / `CXX` are set; both read the same environment, so a value with arguments (`CXX='g++-14 -m64'`) works for both. Each command prints `OK: every row passed` and exits 0 only if every row passed; each row's vcpkg output is in `<work-dir>/<row>/install.log`.
 
+### 10. Doc examples (after check 4)
+
+```bash
+python3 $R/tools/check_doc_examples.py ~/ar-build/tidy
+```
+
+[tools/check_doc_examples.py](../tools/check_doc_examples.py) compiles every ```` ```cpp ```` block of README.md and docs/ with `clang++ -std=c++23 -fsyntax-only`, using the include paths and defines of check 4's `compile_commands.json`, and compiles each public header on its own. It prints the counts and every skipped block with its reason, then `OK`, and exits 1 on any failure. A block is compiled in one of three ways, chosen by an HTML comment on the line before its fence:
+
+| Marker | The block is compiled as |
+|---|---|
+| none | the body of a function, after [tools/doc_prelude.h](../tools/doc_prelude.h): the public headers, the sample models the docs use (`User`, `Author`, `Book`, ...) and declared sample objects (`user`, `author`, `dt`) |
+| `<!-- doc-example: file -->` | a whole file, without the prelude: complete programs and model definitions |
+| `<!-- doc-example: skip — reason -->` | not compiled; the reason is required |
+
+The script fails on a block that does not compile, a marker that is unknown, malformed, repeated or not directly followed by a `cpp` fence, a fence that is never closed, or when nothing was compiled. A closing fence is the opening's character only, at least as many, so a line such as ```` ```text ```` inside a block does not end it. A wrong example is fixed in the docs, not skipped. A block that defines a model and then uses it is split in two: the definition as a `file` block, the use as a plain block.
+
 ### Releasing: bump the port
 
 The port names a published release, so a tag cannot name itself. After the release checks pass:
@@ -347,7 +367,7 @@ _None._
 
 - Sanitizers run only on Linux/Clang. MSVC builds are compiled but not sanitized.
 - MySQL and PostgreSQL are built and tested only on Linux, MS-SQL only on Windows (MSVC). clang-tidy analyzes the MS-SQL adapter only in its Linux (unixODBC) preprocessor view (check 4); it is not analyzed as MSVC compiles it, and it does not run under the sanitizers.
-- The integration suites (`adapter_tests.cpp`, `database_operations_test.cpp`, `datetime_integration_test.cpp`) run on every enabled adapter. Still SQLite-only: `sqlite_adapter_test.cpp` (SQLite-specific behavior) and `QueryBuilderSqlTest` (asserts generated SQL text, which differs per adapter).
+- The integration suites (`adapter_tests.cpp`, `database_operations_test.cpp`, `datetime_integration_test.cpp`) run on every enabled adapter. Still SQLite-only: `sqlite_adapter_test.cpp` (SQLite-specific behavior) and `QueryBuilderSqlTest` (asserts generated SQL text, which differs per adapter). MS-SQL-only: `mssql_unicode_test.cpp` (UTF-16 binding and reading).
 - `ar::datetime` is always written as a Unix timestamp (INTEGER/BIGINT columns). Reading native DATETIME/TIMESTAMP columns is tested on every adapter; on MySQL, PostgreSQL and MS-SQL, writing to them is not supported or tested (backlog). SQLite has no native date/time type, so a DATETIME-declared column simply stores the integer.
 - `ModelSizeTest.BaseModelSize` pins `sizeof(model)` exactly per standard library (MSVC Release/Debug, libstdc++). Any growth fails on purpose; if it is intended, update the budget in [tests/unit/model_size_test.cpp](../tests/unit/model_size_test.cpp).
 - Clang 18 (Ubuntu 24.04 default) cannot use libstdc++ 14's `<expected>`. If the project adopts `std::expected`, install `clang-20` and use it for checks 3-5.

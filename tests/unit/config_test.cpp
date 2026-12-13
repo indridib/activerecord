@@ -20,7 +20,7 @@ class test_connection : public connection {
   public:
 	std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override { return nullptr; }
 
-	void limit(std::string&, long, long) const override {}
+	void limit(std::string&, std::int64_t, std::int64_t) const override {}
 
 	std::size_t insert_id() const override { return 0; }
 

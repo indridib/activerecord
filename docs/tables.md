@@ -8,6 +8,7 @@ The library creates tables, not databases: create the database and a user that c
 
 ## Quick Example
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/schema.h>
 #include <activerecord/typed_model.h>
@@ -43,7 +44,9 @@ struct Book : ar::typed_model<Book> {
             ar::col<&Book::author_id>("author_id").references<Author>().on_delete(ar::fk_action::cascade));
     }
 };
+```
 
+```cpp
 ar::create_tables<Author, Book>();                    // in this order
 ar::create_table<Book>({ .if_not_exists = true });    // false if it already existed
 ar::drop_tables<Author, Book>();                      // in reverse: Book, then Author
@@ -79,7 +82,7 @@ Without modifiers, the member type decides the column:
 | `float`, `double` | `real` | |
 | `bool` | `boolean` | |
 | `std::string` | `string` (255) | |
-| `ar::datetime` | `datetime` | stored as a Unix timestamp; see [Attributes](attributes.md#database-storage) |
+| `ar::datetime` | `datetime` | stored as a Unix timestamp; see [Attributes](attributes.md#database-storage-and-time-zones) |
 | `std::optional<T>` | as for `T`, nullable | all other columns are NOT NULL |
 
 - **The primary key** must be a `std::int64_t`, and becomes the auto-increment key.
@@ -95,13 +98,13 @@ Each adapter writes its own SQL:
 | `real` | `REAL` | `DOUBLE` | `DOUBLE PRECISION` | `FLOAT` |
 | `decimal(p, s)` | `NUMERIC(p,s)` | `DECIMAL(p,s)` | `NUMERIC(p,s)` | `DECIMAL(p,s)` |
 | `boolean` | `BOOLEAN` | `BOOLEAN` | `BOOLEAN` | `BIT` |
-| `string` (`.limit(n)`) | `TEXT` | `VARCHAR(n)` | `VARCHAR(n)` | `VARCHAR(n)` |
-| `text` (`.text()`) | `TEXT` | `TEXT` | `TEXT` | `VARCHAR(MAX)` |
+| `string` (`.limit(n)`) | `TEXT` | `VARCHAR(n)` | `VARCHAR(n)` | `NVARCHAR(n)` |
+| `text` (`.text()`) | `TEXT` | `TEXT` | `TEXT` | `NVARCHAR(MAX)` |
 
 - **MySQL:**
   - tables use `ENGINE=InnoDB`;
   - the library checks MySQL's limits for `VARCHAR`, `DECIMAL`, indexes and row size before any SQL is sent (see [Adapters](adapters.md#mysql)).
-- **SQL Server:** strings are `VARCHAR`, not `NVARCHAR`, so non-ASCII text is stored in the server's code page.
+- **SQL Server:** strings are `NVARCHAR`, so they hold any Unicode text; `n` counts UTF-16 units. An indexed or unique string holds at most 850 units, and a `text` column cannot be indexed; both are checked before any SQL is sent (see [Adapters](adapters.md#ms-sql-server)).
 - **Inspecting the SQL:** `create_table_sql<T>()` returns the exact statements for the connection, without running them.
 
 ---
@@ -110,7 +113,7 @@ Each adapter writes its own SQL:
 
 | Modifier | For | Effect |
 |---|---|---|
-| `.limit(n)` | strings | `VARCHAR(n)` instead of 255 (not enforced on SQLite) |
+| `.limit(n)` | strings | `VARCHAR(n)` (`NVARCHAR(n)` on SQL Server) instead of 255 (not enforced on SQLite) |
 | `.text()` | strings | unbounded text |
 | `.decimal(p, s)` | `float`, `double` | `DECIMAL(p, s)`: exact on MySQL, PostgreSQL and SQL Server, not on SQLite; the C++ value stays floating-point |
 | `.integer()` | integers (not the primary key) | 32-bit `INT` |
@@ -177,4 +180,3 @@ bool fk_on = conn->enforces_foreign_keys();   // false on SQLite unless turned o
 - Migrations and `ALTER TABLE`: a changed model does not change an existing table.
 - Tables that reference each other in a cycle.
 - JSON and binary column types.
-- `NVARCHAR` (Unicode) strings on SQL Server.

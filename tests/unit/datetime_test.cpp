@@ -10,7 +10,12 @@
 
 #include <activerecord/attribute.h>
 #include <activerecord/datetime.h>
+#include <cstdint>
+#include <ctime>
 #include <gtest/gtest.h>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
 
 using namespace ar;
 
@@ -199,6 +204,20 @@ TEST(DateTimeAttributeTest, AttributeAsNumeric) {
 // ============================================================================
 // Database-Style Usage Tests
 // ============================================================================
+
+TEST(DateTimeUsageTest, ConstructorsAreExplicit) {
+	static_assert(!std::is_convertible_v<std::time_t, datetime>);
+	static_assert(!std::is_convertible_v<std::string, datetime>);
+	static_assert(std::is_constructible_v<datetime, std::time_t>);
+	static_assert(std::is_constructible_v<datetime, std::string>);
+}
+
+TEST(DateTimeUsageTest, AsDateRejectsBoolAndFloatingPoint) {
+	EXPECT_EQ(0, attribute{}.as_date().timestamp()); // NULL reads as the epoch
+	EXPECT_EQ(86400, attribute{ std::int64_t{ 86400 } }.as_date().timestamp());
+	EXPECT_THROW((void)attribute{ true }.as_date(), std::invalid_argument);
+	EXPECT_THROW((void)attribute{ 1.5 }.as_date(), std::invalid_argument);
+}
 
 TEST(DateTimeUsageTest, CreateAndRetrieveDate) {
 	// Simulate storing a date

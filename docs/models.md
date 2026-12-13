@@ -152,6 +152,7 @@ user.update_attribute("name", "Charlie");  // updates and saves, no new attribut
 
 ### Defining a Typed Model
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/sql_builder.h>
 #include <activerecord/typed_model.h>
@@ -218,7 +219,10 @@ This happens automatically. You don't call these methods yourself.
 
 Enums are stored as integers using the underlying type:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
 struct User : ar::typed_model<User> {
     static constexpr auto table_name{"users"};
     static constexpr auto primary_key{"id"};
@@ -235,7 +239,9 @@ struct User : ar::typed_model<User> {
         );
     }
 };
+```
 
+```cpp
 user.account_status = User::Status::active;
 user.save();  // stored as INTEGER 1
 ```
@@ -244,7 +250,10 @@ user.save();  // stored as INTEGER 1
 
 Use `std::optional<T>` for columns that can be NULL:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
 struct User : ar::typed_model<User> {
     static constexpr auto table_name{"users"};
     static constexpr auto primary_key{"id"};
@@ -261,7 +270,9 @@ struct User : ar::typed_model<User> {
         );
     }
 };
+```
 
+```cpp
 user.nickname = "Ali";       // stored as "Ali"
 user.nickname = std::nullopt; // stored as NULL
 user.save();
@@ -275,7 +286,7 @@ user.save();
 | `bool` | INTEGER/BOOLEAN | |
 | `int`, `long`, `int64_t` and the other integer types | INTEGER | Stored as `int64_t`, range-checked both ways; see [Integer Members](#integer-members) |
 | `float`, `double` | REAL/DOUBLE | |
-| `ar::datetime` | INTEGER/BIGINT | Unix timestamp; see [Attributes](attributes.md#database-storage) |
+| `ar::datetime` | INTEGER/BIGINT | Unix timestamp; see [Attributes](attributes.md#database-storage-and-time-zones) |
 | `enum` / `enum class` | INTEGER | Via underlying type, range-checked like an integer |
 | `std::optional<T>` | Any of the above, nullable | `std::nullopt` maps to NULL |
 
@@ -302,6 +313,7 @@ Column types, modifiers (`limit`, `unique`, `references<U>()`, ...), the SQL eac
 
 `<activerecord/relations.h>` follows a foreign key between typed models. The examples use the `Author` and `Book` models of [Creating Tables](tables.md#quick-example), extended with accessors. A relationship is named by its foreign-key member, which must be mapped by exactly one column in `columns()` and hold a `std::int64_t` (optional or not). You write one short accessor per relationship:
 
+<!-- doc-example: skip — abbreviated: shows only the accessors added to the Creating Tables models -->
 ```cpp
 struct Book;
 struct Profile;
@@ -402,7 +414,13 @@ for (const Author& author : authors) {
 
 A typed model reacts to its own lifecycle through public member functions with fixed names. `save()`, `destroy()` and `is_valid()` call the ones the model has; there is nothing to register:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/typed_model.h>
+
+std::string slugify(const std::string& title);       // your own helpers
+void audit(std::string_view event, std::int64_t id);
+
 struct Post : ar::typed_model<Post> {
     static constexpr auto table_name{ "posts" };
     static constexpr auto primary_key{ "id" };
@@ -542,6 +560,8 @@ Check the flag with `user.is_readonly()`. On a typed model, the check comes befo
 
 ```cpp
 {
+    Account from = ar::query<Account>().find(1);
+    Account to = ar::query<Account>().find(2);
     ar::transaction tx;
     from.balance -= 100;
     to.balance += 100;

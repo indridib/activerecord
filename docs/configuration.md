@@ -26,6 +26,9 @@ The second argument names the default connection. Models that don't specify a co
 Set all connections at once:
 
 ```cpp
+auto primary_conn = std::make_shared<ar::sqlite_adapter>("app.db");
+auto analytics_conn = std::make_shared<ar::sqlite_adapter>("analytics.db");
+
 // Without default — you must specify connection name per model
 ar::config::instance().set_connections({
     {"primary", primary_conn},

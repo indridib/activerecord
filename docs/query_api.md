@@ -24,10 +24,10 @@ Adds a WHERE condition with parameterized values. Use `?` as placeholders.
 
 ```cpp
 // Single value
-ar::query<User>().where("age > ?", 21)
+ar::query<User>().where("age > ?", 21);
 
 // Multiple values
-ar::query<User>().where("age > ? AND role = ?", { 21, "admin" })
+ar::query<User>().where("age > ? AND role = ?", { 21, "admin" });
 ```
 
 Multiple `where` calls are combined with AND:
@@ -35,7 +35,7 @@ Multiple `where` calls are combined with AND:
 ```cpp
 ar::query<User>()
     .where("active = ?", true)
-    .where("age > ?", 18)
+    .where("age > ?", 18);
 // WHERE (active = ?) AND (age > ?)
 ```
 
@@ -46,14 +46,14 @@ Each condition is wrapped in parentheses to prevent operator precedence issues. 
 Generates `column IN (?, ?, ...)` with one placeholder per value:
 
 ```cpp
-ar::query<User>().where_in("role_id", { 1, 2, 3 })
+ar::query<User>().where_in("role_id", { 1, 2, 3 });
 // WHERE role_id IN (?, ?, ?)
 ```
 
 An empty value list produces `WHERE 1 = 0`, which matches no rows:
 
 ```cpp
-ar::query<User>().where_in("id", {})
+ar::query<User>().where_in("id", {});
 // WHERE 1 = 0  →  always empty result
 ```
 
@@ -62,7 +62,7 @@ ar::query<User>().where_in("id", {})
 Wraps the condition in `NOT (...)`:
 
 ```cpp
-ar::query<User>().where_not("active = ?", { false })
+ar::query<User>().where_not("active = ?", { false });
 // WHERE NOT (active = ?)
 ```
 
@@ -74,7 +74,7 @@ All `where*` methods accumulate with AND:
 ar::query<User>()
     .where("active = ?", true)
     .where_not("banned = ?", { true })
-    .where_in("role_id", { 1, 2, 3 })
+    .where_in("role_id", { 1, 2, 3 });
 // WHERE (active = ?) AND (NOT (banned = ?)) AND (role_id IN (?, ?, ?))
 ```
 
@@ -83,7 +83,7 @@ ar::query<User>()
 Override the default `SELECT *`:
 
 ```cpp
-ar::query<User>().select("id, name, email")
+ar::query<User>().select("id, name, email");
 ```
 
 ### distinct
@@ -91,7 +91,7 @@ ar::query<User>().select("id, name, email")
 Add `DISTINCT` to the SELECT:
 
 ```cpp
-ar::query<User>().select("role").distinct()
+ar::query<User>().select("role").distinct();
 // SELECT DISTINCT role FROM `users`
 ```
 
@@ -102,8 +102,8 @@ Calling `distinct()` twice has no effect — it's idempotent.
 Set the ORDER BY clause:
 
 ```cpp
-ar::query<User>().order("created_at DESC")
-ar::query<User>().order("name ASC, id DESC")
+ar::query<User>().order("created_at DESC");
+ar::query<User>().order("name ASC, id DESC");
 ```
 
 Calling `order()` again replaces the previous ordering (it does not append).
@@ -114,7 +114,7 @@ Calling `order()` again replaces the previous ordering (it does not append).
 ar::query<User>()
     .select("role, COUNT(*) as count")
     .group("role")
-    .having("COUNT(*) > 5")
+    .having("COUNT(*) > 5");
 ```
 
 `having()` takes a SQL fragment and has no bind values; put only trusted text in it.
@@ -126,14 +126,14 @@ Add JOIN clauses:
 ```cpp
 ar::query<User>()
     .joins("LEFT JOIN posts ON posts.user_id = users.id")
-    .where("posts.published = ?", true)
+    .where("posts.published = ?", true);
 ```
 
 ### limit and offset
 
 ```cpp
-ar::query<User>().order("id").limit(10).offset(20)
-ar::query<User>().order("id").offset(20)  // every row after the first 20
+ar::query<User>().order("id").limit(10).offset(20);
+ar::query<User>().order("id").offset(20);  // every row after the first 20
 ```
 
 `offset()` works without `limit()` on every adapter. Use `order()` with both, so the rows skipped are well defined.
@@ -259,7 +259,7 @@ Breaking out of the loop stops building models (and, on SQLite and MS-SQL, stops
 ```cpp
 int count = 0;
 for (const User& user : ar::query<User>().order("created_at DESC")) {
-    process(user);
+    std::cout << user.name << '\n';
     if (++count >= 100) break;  // only 100 models built
 }
 ```
@@ -315,6 +315,7 @@ std::cout << q.to_sql() << '\n';
 Returns the bind values for the current query:
 
 ```cpp
+auto q = ar::query<User>().where("age > ?", 21);
 const auto& values = q.bind_values();
 for (const auto& v : values) {
     std::cout << v.to_string() << '\n';

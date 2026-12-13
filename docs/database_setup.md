@@ -88,6 +88,7 @@ cmake --build build --config Release
 
 ### SQLite Example
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/config.h>
 #include <activerecord/adapters/sqlite_adapter.h>
@@ -115,6 +116,7 @@ int main() {
 
 ### MySQL Example
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/config.h>
 #include <activerecord/adapters/mysql_adapter.h>
@@ -147,6 +149,7 @@ int main() {
 
 ### PostgreSQL Example
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/config.h>
 #include <activerecord/adapters/postgres_adapter.h>
@@ -179,6 +182,7 @@ int main() {
 
 ### MS-SQL Server Example
 
+<!-- doc-example: file -->
 ```cpp
 #include <activerecord/config.h>
 #include <activerecord/adapters/mssql_adapter.h>
@@ -258,7 +262,15 @@ Every enabled adapter must be reachable with the test credentials (`test`/`test`
 
 You can easily switch adapters by changing the connection configuration:
 
+<!-- doc-example: file -->
 ```cpp
+#include <activerecord/adapters/mssql_adapter.h>
+#include <activerecord/adapters/mysql_adapter.h>
+#include <activerecord/adapters/postgres_adapter.h>
+#include <activerecord/adapters/sqlite_adapter.h>
+#include <activerecord/config.h>
+#include <activerecord/model.h>
+
 class User : public ar::model {
 public:
     static const char* st_table_name() { return "users"; }
@@ -267,23 +279,27 @@ public:
 };
 
 // Your code stays the same - just swap the adapter!
-#ifdef USE_SQLITE
-    auto adapter = std::make_shared<ar::sqlite_adapter>(":memory:");
-#elif USE_MYSQL
-    auto adapter = std::make_shared<ar::mysql_adapter>("localhost", "user", "pass", "db");
-#elif USE_POSTGRESQL
-    auto adapter = std::make_shared<ar::postgres_adapter>("localhost", "user", "pass", "db");
-#elif USE_MSSQL
-    auto adapter = std::make_shared<ar::mssql_adapter>("localhost", "db", "user", "pass");
+std::shared_ptr<ar::connection> make_adapter() {
+#if defined(USE_MYSQL)
+    return std::make_shared<ar::mysql_adapter>("localhost", "user", "pass", "db");
+#elif defined(USE_POSTGRESQL)
+    return std::make_shared<ar::postgres_adapter>("localhost", "user", "pass", "db");
+#elif defined(USE_MSSQL)
+    return std::make_shared<ar::mssql_adapter>("localhost", "db", "user", "pass");
+#else
+    return std::make_shared<ar::sqlite_adapter>(":memory:");
 #endif
+}
 
-ar::config::instance().set_connections({{"default", adapter}}, "default");
+int main() {
+    ar::config::instance().set_connections({{"default", make_adapter()}}, "default");
 
-// This code works with ANY adapter!
-User user;
-user.set("name", ar::attribute("Alice"));
-user.set("email", ar::attribute("alice@example.com"));
-user.save();
+    // This code works with ANY adapter!
+    User user;
+    user.set("name", ar::attribute("Alice"));
+    user.set("email", ar::attribute("alice@example.com"));
+    user.save();
+}
 ```
 
 ## ⚙️ Multiple Connections
@@ -292,7 +308,7 @@ There is no connection pooling: each named connection is one adapter instance. A
 
 ```cpp
 ar::config::connection_map connections;
-connections["primary"] = std::make_shared<ar::postgres_adapter>(...);
+connections["primary"] = std::make_shared<ar::postgres_adapter>("localhost", "user", "pass", "db");
 connections["analytics"] = std::make_shared<ar::sqlite_adapter>("analytics.db");
 
 ar::config::instance().set_connections(connections, "primary");  // "primary" is the default
@@ -304,6 +320,8 @@ A model uses the default connection unless its constructor names another one; se
 
 **Always use parameter binding:**
 ```cpp
+std::string user_input{ "alice@example.com" }; // e.g. from a web form
+
 // ✅ GOOD - Uses prepared statements
 ar::query<User> q;
 q.where("email = ?", ar::attribute(user_input)).all();

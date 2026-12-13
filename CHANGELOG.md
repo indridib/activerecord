@@ -4,6 +4,15 @@
 
 ### Changed
 
+- **Breaking (SQL Server): Unicode text.** Strings are sent and read as UTF-16, and `create_table` makes `NVARCHAR(n)` and `NVARCHAR(MAX)` columns instead of `VARCHAR`. A string parameter that is not valid UTF-8 throws `ar::ex::activerecord` before the statement runs. An indexed or unique string column may hold at most 850 UTF-16 units (it was 1700 characters), so a schema with a longer indexed column now throws; the 8000-character limit for strings is gone. See [Adapters](docs/adapters.md#ms-sql-server).
+- **Migration note (SQL Server):** existing tables are not changed. A `VARCHAR` column still works, but characters outside its code page become `?`. Non-ASCII text written by 0.x may be correct, garbled, or already replaced with `?`, depending on the client code page; changing the column to `NVARCHAR` does not repair it, and there is no repair tool.
+- **Breaking:** `query<T>::limit()` and `offset()`, and `sql_builder::set_limit()` and `set_offset()`, take `std::int64_t` instead of `long`, so large values work with MSVC too. A custom adapter must change its `limit(std::string&, long, long)` override to `limit(std::string&, std::int64_t, std::int64_t)`.
+- **Breaking:** `query<T>::delete_all()` returns `std::size_t`, the affected-row count as the database reports it, instead of `long`.
+- **Breaking:** `connection::supports_sequences()` is removed; nothing called it. The adapters' statement classes have `explicit` constructors.
+- **Breaking:** the unused protected member `sql_builder::sequence_` is removed; a subclass that used it no longer compiles. `config::get_connection()` is `const`, which changes its type for code that takes its address as a member-function pointer. `attribute::type()` and `is_null()`, `datetime::timestamp()` and the six datetime comparison operators are now `noexcept`, which changes their types the same way. Calls are unchanged.
+- **Breaking:** `ar::datetime`'s constructors from `std::time_t` and `std::string` are `explicit`, so `ar::datetime d = 5;` no longer compiles; write `ar::datetime d{ 5 };`.
+- **Breaking:** `attribute::as_date()` throws `std::invalid_argument` for a bool or floating-point value instead of returning the epoch. Null still returns the epoch.
+- `connection::quote_name()` escapes a name that is a single backtick like any other name, instead of taking it as already quoted.
 - **Integer values no longer wrap silently** between a typed model's members and the database. A value that does not fit the member, such as 3,000,000,000 into an `int` (or a `long` with MSVC), throws `ar::ex::activerecord` naming the table and column; so does a `std::uint64_t` member, or an enum with that underlying type, above `INT64_MAX` on save. Enums are checked against their underlying type. See [Integer Members](docs/models.md#integer-members).
 - `is_valid()` and `is_invalid()` can throw for such a `std::uint64_t` member, since they copy members to attributes.
 - `attribute::as_numeric()` throws `std::out_of_range` for a floating-point value that is NaN or outside the 64-bit range, instead of undefined behavior. A numericality validation reports such a value as "is not a number", unless `only_integer` already rejects it as "must be an integer".
@@ -11,6 +20,12 @@
 - **Breaking:** `query<T>::find(ids)` takes `const std::vector<std::int64_t>&`; with MSVC a `std::vector<long>` no longer converts. `find({ 1, 2, 3 })` is unchanged.
 - **Breaking:** `query<T>::count()` returns `std::int64_t`; with MSVC, assigning it to a `long` narrows.
 - **Breaking:** generated SQL quotes the table and primary-key names everywhere (it already quoted column names in INSERT and UPDATE), so reserved words and mixed-case names work. A qualified table name such as `dbo.users` is now one name and must be quoted in full (`[dbo].[users]`); a primary key must be the plain column name. On PostgreSQL a mixed-case table name is no longer folded to lowercase. A table name already quoted at both ends is used as is on every database. See [Table and Primary-Key Names](docs/models.md#table-and-primary-key-names).
+
+### Documentation
+
+- New [Supported Versions and Thread Safety](docs/support.md) page: the tested platforms, compilers and database servers (SQL Server 2025, MySQL 8.0, PostgreSQL 16), and what may be used from several threads.
+- [Database Storage and Time Zones](docs/attributes.md#database-storage-and-time-zones) is the single reference for how dates are stored, how native date/time columns are read, and how time zones apply.
+- The C++ examples in README.md and docs/ compile, except two marked as skipped (a list of type names and an abbreviated model); hardening check 10 ([tools/check_doc_examples.py](tools/check_doc_examples.py)) keeps it that way. Examples that defined a model and used it in one block are split, and the README examples are complete programs.
 
 ## 0.11.0 (alpha), 2026-12-11
 

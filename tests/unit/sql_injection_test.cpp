@@ -44,6 +44,10 @@ TEST(SqlInjectionTest, QuoteNameMultipleEmbeddedQuotes) {
 	EXPECT_EQ("`tab``le``name`", result);
 }
 
+TEST(SqlInjectionTest, QuoteNameSingleQuoteCharacterIsEscaped) {
+	EXPECT_EQ("````", connection::quote_name("`")); // one character is not a quoted name
+}
+
 TEST(SqlInjectionTest, QuoteNameEmptyString) {
 	std::string result = connection::quote_name("");
 	EXPECT_EQ("``", result);

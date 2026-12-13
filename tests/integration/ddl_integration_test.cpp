@@ -112,8 +112,8 @@ std::vector<std::string> expected_book_plan(AdapterType type) {
 			R"sql(CREATE INDEX "ix_9_ddl_books_title" ON "ddl_books" ("title"))sql"
 		};
 	case AdapterType::MSSQL:
-		return { "CREATE TABLE [ddl_books] ([title] VARCHAR(100) NOT NULL, [id] BIGINT IDENTITY(1,1) PRIMARY KEY, "
-				 "[summary] VARCHAR(MAX) NULL, [price] DECIMAL(10,2) NOT NULL DEFAULT 0, [in_print] BIT NOT NULL "
+		return { "CREATE TABLE [ddl_books] ([title] NVARCHAR(100) NOT NULL, [id] BIGINT IDENTITY(1,1) PRIMARY KEY, "
+				 "[summary] NVARCHAR(MAX) NULL, [price] DECIMAL(10,2) NOT NULL DEFAULT 0, [in_print] BIT NOT NULL "
 				 "DEFAULT 1, [pages] INT NOT NULL DEFAULT -5, [published] BIGINT NOT NULL, [author_id] BIGINT NOT "
 				 "NULL, [publisher_id] BIGINT NULL, FOREIGN KEY ([author_id]) REFERENCES [ddl_authors] ([id]) ON "
 				 "DELETE CASCADE, FOREIGN KEY ([publisher_id]) REFERENCES [ddl_publishers] ([id]) ON DELETE SET NULL "
@@ -381,14 +381,28 @@ TEST_P(DdlTest, IndexedColumnLimits) {
 		EXPECT_THROW((void)adapter_->create_table_plan(indexed(column_schema{ "t", column_type::text })),
 					 ex::activerecord);
 		break;
-	case AdapterType::MSSQL:
-		create(indexed(string_column("v", 1700)));
-		EXPECT_THROW((void)adapter_->create_table_plan(indexed(string_column("v", 1701))), ex::activerecord);
-		EXPECT_THROW((void)adapter_->create_table_plan(indexed(column_schema{ "t", column_type::text })),
-					 ex::activerecord);
-		create(limits_schema({ string_column("v", 8000) }));
-		EXPECT_THROW((void)adapter_->create_table_plan(limits_schema({ string_column("v", 8001) })), ex::activerecord);
+	case AdapterType::MSSQL: {
+		const auto unique = [](column_schema column) {
+			column.unique = true;
+			return limits_schema({ std::move(column) });
+		};
+		create(indexed(string_column("v", 850))); // 850 UTF-16 units: a 1700-byte key
+		create(unique(string_column("v", 850)));
+
+		const std::vector<std::string>* statements{ nullptr };
+		const std::shared_ptr<connection> conn{ make_counting(adapter_type(), statements) };
+		column_schema indexed_unique_text{ "t", column_type::text };
+		indexed_unique_text.index = true;
+		indexed_unique_text.unique = true;
+		const std::size_t before{ statements->size() };
+		for (const table_schema& schema :
+			 { indexed(string_column("v", 851)), unique(string_column("v", 851)),
+			   indexed(column_schema{ "t", column_type::text }), limits_schema({ indexed_unique_text }) }) {
+			EXPECT_THROW(detail::create_table(*conn, schema, {}), ex::activerecord);
+		}
+		EXPECT_EQ(before, statements->size());
 		break;
+	}
 	case AdapterType::PostgreSQL:
 		create(limits_schema({ string_column("v", 10485760) }));
 		EXPECT_THROW((void)adapter_->create_table_plan(limits_schema({ string_column("v", 10485761) })),
@@ -523,7 +537,8 @@ TEST_P(DdlTest, InvalidSchemasSendNoQuery) {
 		dialect.columns.back().length = 16383;
 		break;
 	case AdapterType::MSSQL:
-		dialect.columns.back().length = 8001;
+		dialect.columns.back().length = 851;
+		dialect.columns.back().index = true;
 		break;
 	case AdapterType::PostgreSQL:
 		dialect.columns.back().length = 10485761;
