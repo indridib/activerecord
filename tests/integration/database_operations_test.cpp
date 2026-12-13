@@ -716,7 +716,7 @@ TEST_F(QueryBuilderSqlTest, QueryToSqlIncludesCurrentScope) {
 	q.select("id, name").where("age > ?", 18).order("name ASC").limit(5).offset(2);
 
 	const std::string sql = q.to_sql();
-	EXPECT_NE(std::string::npos, sql.find("SELECT id, name FROM users"));
+	EXPECT_NE(std::string::npos, sql.find("SELECT id, name FROM `users`"));
 	EXPECT_NE(std::string::npos, sql.find("WHERE age > ?"));
 	EXPECT_NE(std::string::npos, sql.find("ORDER BY name ASC"));
 	EXPECT_NE(std::string::npos, sql.find("LIMIT 5"));

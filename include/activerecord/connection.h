@@ -180,6 +180,7 @@ class connection {
 	/**
 	 * Quote a name like table names and field names.
 	 * Properly escapes any embedded quote characters to prevent SQL injection.
+	 * A name already wrapped in quote characters at both ends is returned unchanged.
 	 *
 	 * @param str - string to quote.
 	 * @return string
@@ -206,10 +207,8 @@ class connection {
 	}
 
 	/**
-	 * Escapes quotes in a string.
-	 *
-	 * @param str - the string to be quoted.
-	 * @return - string with any quotes in it properly escaped.
+	 * Quotes a table or column name in this database's style, doubling any embedded closing quote.
+	 * A name already wrapped in this database's quotes at both ends is returned unchanged.
 	 */
 	virtual std::string escape(std::string_view str) const { return quote_name(str); }
 

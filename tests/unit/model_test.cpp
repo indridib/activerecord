@@ -603,10 +603,10 @@ TEST_F(MetadataPrimaryKeyTest, VersionPrimaryKeyUpdateAndDeleteHaveNoLockingClau
 	m.set("name", "Bob");
 	EXPECT_TRUE(m.save());
 	EXPECT_EQ(1, m.get("version").as_integer());
-	EXPECT_TRUE(connection_->last_sql.ends_with(" WHERE version = ?")) << connection_->last_sql;
+	EXPECT_TRUE(connection_->last_sql.ends_with(" WHERE `version` = ?")) << connection_->last_sql;
 
 	EXPECT_TRUE(m.destroy());
-	EXPECT_EQ("DELETE FROM accounts WHERE version = ?", connection_->last_sql);
+	EXPECT_EQ("DELETE FROM `accounts` WHERE `version` = ?", connection_->last_sql);
 }
 
 TEST_F(MetadataPrimaryKeyTest, OrdinaryVersionStillLocks) {
@@ -617,10 +617,10 @@ TEST_F(MetadataPrimaryKeyTest, OrdinaryVersionStillLocks) {
 	m.set("name", "Bob");
 	EXPECT_TRUE(m.save());
 	EXPECT_EQ(4, m.get("version").as_integer());
-	EXPECT_TRUE(connection_->last_sql.ends_with(" WHERE uid = ? AND version = ?")) << connection_->last_sql;
+	EXPECT_TRUE(connection_->last_sql.ends_with(" WHERE `uid` = ? AND `version` = ?")) << connection_->last_sql;
 
 	EXPECT_TRUE(m.destroy());
-	EXPECT_EQ("DELETE FROM accounts WHERE uid = ? AND version = ?", connection_->last_sql);
+	EXPECT_EQ("DELETE FROM `accounts` WHERE `uid` = ? AND `version` = ?", connection_->last_sql);
 }
 
 TEST_F(MetadataPrimaryKeyTest, InsertKeepsSuppliedMetadataPrimaryKey) {

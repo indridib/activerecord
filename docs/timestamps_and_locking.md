@@ -99,8 +99,8 @@ When a `version` column is present and tracking is enabled, the library uses it 
 **On UPDATE**, the generated SQL includes the version in both SET and WHERE:
 
 ```sql
-UPDATE users SET name = ?, version = 3, updated_at = ?
-WHERE id = 1 AND version = 2
+UPDATE `users` SET `name` = ?, `version` = 3, `updated_at` = ?
+WHERE `id` = 1 AND `version` = 2
 ```
 
 If another process changed the record since you loaded it, the WHERE clause won't match (the version in the database is no longer 2). Zero rows are affected, and the library throws `ex::stale_record`.
@@ -108,7 +108,7 @@ If another process changed the record since you loaded it, the WHERE clause won'
 **On DELETE**, the same guard applies:
 
 ```sql
-DELETE FROM users WHERE id = 1 AND version = 2
+DELETE FROM `users` WHERE `id` = 1 AND `version` = 2
 ```
 
 ### Example

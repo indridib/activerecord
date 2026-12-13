@@ -7,6 +7,14 @@ ActiveRecord provides two model styles. Both share the same query engine, adapte
 
 Pick `model` when schema is dynamic or unknown at compile time. Pick `typed_model<T>` when you want direct member access and snapshot-based dirty tracking.
 
+### Table and Primary-Key Names
+
+- **Plain names:** give the table and primary key as they are in the schema, without quotes. Every statement the library generates quotes them (`` `order` ``, `"order"` or `[order]`, depending on the database), so reserved words and mixed-case names work.
+- **Already quoted:** a table name wrapped at both ends in the database's own quotes is used as is. Use this to reach a table in another schema: `"sales"."orders"` (PostgreSQL) or `[dbo].[users]` (SQL Server). An unquoted `dbo.users` is a single name, the table literally called `dbo.users`.
+- **Primary key and columns:** always the exact column name without quotes, because the model also uses it to look up the value in each row.
+- **Your own SQL is not quoted:** `where`, `order`, `select`, `joins`, `group` and `having` take SQL as written.
+- **Compared with PHP ActiveRecord:** it quotes the same names, with three differences. `last()`'s default `ORDER BY` primary key is quoted here too. A quote character inside a name is escaped. A name counts as already quoted only when both ends have the quote, not one.
+
 ---
 
 ## Classic Model
@@ -346,7 +354,7 @@ draft.save();
 - **Partly loaded records:**
   - a record loaded with `select()` must include the columns a relationship needs, otherwise it throws `ar::ex::activerecord` before any query: the child's foreign key for `belongs_to`, and the parent's primary key for the others;
   - the parent's id is the one loaded from the database, not its (possibly edited) member.
-- **Queries and names:** relationship queries run on the default connection. The foreign-key and primary-key names are quoted, so they must be plain, unqualified names.
+- **Queries and names:** relationship queries run on the default connection. The foreign-key and primary-key names are quoted, so they must be plain column names (see [Table and Primary-Key Names](#table-and-primary-key-names)).
 - **Not yet supported:** eager loading on a query (`includes`), filtering or ordering preloaded children, `has_many :through`, polymorphic relationships, and adding children through a relationship (`create`, `<<`). The database's `on_delete` handles dependent deletes.
 
 #### Preloading
@@ -485,7 +493,7 @@ user.name = "Alice";  // same value — NOT dirty
 user.email = "new@example.com";  // different value — dirty
 
 user.save();
-// UPDATE users SET email = ? WHERE id = ?
+// UPDATE `users` SET `email` = ? WHERE `id` = ?
 // Only email is in the SET clause
 ```
 

@@ -10,6 +10,7 @@
 - `save()` throws `ar::ex::activerecord` when the database generates an id above `INT64_MAX` or one that does not fit the primary key member. The row is kept and the record counts as persisted; `after_create` and `after_save` do not run.
 - **Breaking:** `query<T>::find(ids)` takes `const std::vector<std::int64_t>&`; with MSVC a `std::vector<long>` no longer converts. `find({ 1, 2, 3 })` is unchanged.
 - **Breaking:** `query<T>::count()` returns `std::int64_t`; with MSVC, assigning it to a `long` narrows.
+- **Breaking:** generated SQL quotes the table and primary-key names everywhere (it already quoted column names in INSERT and UPDATE), so reserved words and mixed-case names work. A qualified table name such as `dbo.users` is now one name and must be quoted in full (`[dbo].[users]`); a primary key must be the plain column name. On PostgreSQL a mixed-case table name is no longer folded to lowercase. A table name already quoted at both ends is used as is on every database. See [Table and Primary-Key Names](docs/models.md#table-and-primary-key-names).
 
 ## 0.11.0 (alpha), 2026-12-11
 

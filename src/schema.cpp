@@ -179,7 +179,7 @@ void check_name(std::string_view table, std::string_view what, std::string_view 
 	if (name.size() > max_name_length) {
 		throw ex::activerecord("Table {}: {} name \"{}\" is longer than {} bytes", table, what, name, max_name_length);
 	}
-	// Quoted (DDL) and unquoted (queries) spellings of such a name mean the same table on every database
+	// Portable, and usable unquoted in hand-written SQL on every database
 	const auto simple = [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; };
 	if ((name.front() >= '0' && name.front() <= '9') || !std::ranges::all_of(name, simple)) {
 		throw ex::activerecord("Table {}: {} name \"{}\" must use only a-z, 0-9 and _, and not start with a digit",

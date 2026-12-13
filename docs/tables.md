@@ -128,8 +128,8 @@ Each adapter writes its own SQL:
 ### Names
 
 - **The format:** table and column names must be plain lowercase identifiers: 1 to 63 characters of `a-z`, `0-9` and `_`, not starting with a digit.
-- **Why:** the ORM uses names unquoted, so on PostgreSQL a quoted mixed-case table would be a different table.
-- **Keywords:** avoid SQL keywords such as `order` or `user` as names.
+- **Why:** such names are portable, and hand-written SQL can use them without quotes. Generated queries quote every name, so models can still use tables created elsewhere with other names (see [Table and Primary-Key Names](models.md#table-and-primary-key-names)).
+- **Keywords:** names such as `order` or `user` work, but hand-written SQL must then quote them, so avoid them.
 
 ---
 

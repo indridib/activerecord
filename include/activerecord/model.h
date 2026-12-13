@@ -17,6 +17,7 @@
 #include <activerecord/errors.h>
 #include <activerecord/sql_builder.h>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <memory>
 #include <set>
@@ -339,14 +340,14 @@ class model {
 		const attribute& pk_value{ get(primary_key_) };
 		const bool has_version{ manages("version") && !attributes_.at("version").is_null() };
 
-		std::string where{ std::string(primary_key_) + " = ?" };
+		std::string where{ std::format("{} = ?", connection_->escape(primary_key_)) };
 		attribute_vector values{ pk_value };
 		if (has_version) {
-			where += " AND version = ?";
+			where += std::format(" AND {} = ?", connection_->escape("version"));
 			values.emplace_back(get("version"));
 		}
 
-		const std::string sql{ std::format("DELETE FROM {} WHERE {}", table_name_, where) };
+		const std::string sql{ std::format("DELETE FROM {} WHERE {}", connection_->escape(table_name_), where) };
 		auto stmt{ connection_->query(sql, values) };
 		if (has_version && stmt->affected_rows() == 0) {
 			throw ex::stale_record("Stale record detected for {} with {}={} (delete blocked by version)", table_name_,
@@ -594,9 +595,11 @@ class model {
 
 		// Optimistic locking: WHERE includes version check
 		if (has_version) {
-			builder.add_where(std::string(primary_key_) + " = ? AND version = ?", { pk_value, attribute(old_version) });
+			builder.add_where(
+				std::format("{} = ? AND {} = ?", connection_->escape(primary_key_), connection_->escape("version")),
+				{ pk_value, attribute(old_version) });
 		} else {
-			builder.add_where(std::string(primary_key_) + " = ?", { pk_value });
+			builder.add_where(std::format("{} = ?", connection_->escape(primary_key_)), { pk_value });
 		}
 
 		auto stmt{ connection_->query(builder.to_string(), builder.get_bind_values()) };

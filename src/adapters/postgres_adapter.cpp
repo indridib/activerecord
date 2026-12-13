@@ -412,6 +412,9 @@ void postgres_adapter::rollback() {
 }
 
 std::string postgres_adapter::escape(std::string_view str) const {
+	if (str.size() >= 2 && str.front() == '"' && str.back() == '"') {
+		return std::string(str);
+	}
 	std::string escaped;
 	escaped.reserve(str.size() + 2);
 	escaped += '"';

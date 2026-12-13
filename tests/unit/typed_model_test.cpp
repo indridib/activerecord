@@ -57,7 +57,8 @@ class typed_test_connection : public connection {
   public:
 	std::size_t insert_id() const override { return 1; }
 
-	std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override {
+	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector&) override {
+		last_sql = sql;
 		if (!queued_.empty()) {
 			auto stmt = std::move(queued_.front());
 			queued_.erase(queued_.begin());
@@ -80,6 +81,8 @@ class typed_test_connection : public connection {
 	}
 
 	void queue(std::unique_ptr<statement> stmt) { queued_.push_back(std::move(stmt)); }
+
+	std::string last_sql{};
 
   private:
 	std::vector<std::unique_ptr<statement>> queued_{};
@@ -487,4 +490,21 @@ TEST_F(TypedModelTest, FindPicksTheOverloadForItsArgument) {
 	static_assert(std::same_as<decltype(query<typed_user>().find(5)), typed_user>);
 	const std::vector<std::int64_t> ids{ int32_max + 1, int32_max + 2 };
 	EXPECT_TRUE(query<typed_user>().find(ids).empty());
+}
+
+TEST_F(TypedModelTest, GeneratedQueriesQuoteTableAndPrimaryKey) {
+	EXPECT_FALSE(query<typed_user>().find_optional(1).has_value());
+	EXPECT_EQ("SELECT * FROM `users` WHERE `id` = ? LIMIT 1", connection_->last_sql);
+
+	EXPECT_THROW(query<typed_user>().find(1), ex::item_not_found);
+	EXPECT_EQ("SELECT * FROM `users` WHERE `id` = ? LIMIT 1", connection_->last_sql);
+
+	EXPECT_TRUE(query<typed_user>().find(std::vector<std::int64_t>{ 1, 2 }).empty());
+	EXPECT_EQ("SELECT * FROM `users` WHERE `id` IN (?,?)", connection_->last_sql);
+
+	EXPECT_FALSE(query<typed_user>().last().has_value());
+	EXPECT_EQ("SELECT * FROM `users` ORDER BY `id` DESC LIMIT 1", connection_->last_sql);
+
+	EXPECT_FALSE(query<typed_user>().order("name ASC").last().has_value());
+	EXPECT_EQ("SELECT * FROM `users` ORDER BY name DESC LIMIT 1", connection_->last_sql);
 }

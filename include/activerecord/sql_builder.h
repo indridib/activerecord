@@ -29,7 +29,9 @@ namespace ar {
 class sql_builder {
 
   public:
-	sql_builder(config::connection_ptr con, std::string_view table) : connection_(std::move(con)), table_(table) {}
+	/** The table name is quoted with con->escape(), so con must not be null. */
+	sql_builder(config::connection_ptr con, std::string_view table)
+		: connection_(std::move(con)), table_(connection_->escape(table)) {}
 
 	// - __toString
 	// - to_s
@@ -213,7 +215,7 @@ class sql_builder {
 	}
 
 	config::connection_ptr connection_{}; ///< a reference to the database connection to use
-	std::string table_{};
+	std::string table_{};				  ///< quoted table name
 
 	enum sql_type : std::uint8_t { sql_select, sql_insert, sql_update, sql_delete };
 	sql_type operation_{ sql_select };
@@ -319,7 +321,7 @@ template <class T> class query : public sql_builder {
 	 * Returns the record with the primary key id 'id', or nullopt if there is none.
 	 */
 	std::optional<T> find_optional(std::int64_t id) {
-		add_where(std::format("{} = ?", T::st_primary_key()), { id });
+		add_where(std::format("{} = ?", connection_->escape(T::st_primary_key())), { id });
 		return first();
 	}
 
@@ -353,7 +355,7 @@ template <class T> class query : public sql_builder {
 			bind_values.emplace_back(ids[i]);
 		}
 
-		add_where(std::format("{} IN ({})", T::st_primary_key(), placeholders), bind_values);
+		add_where(std::format("{} IN ({})", connection_->escape(T::st_primary_key()), placeholders), bind_values);
 		return all();
 	}
 
@@ -445,7 +447,7 @@ template <class T> class query : public sql_builder {
 	std::optional<T> last() {
 		query<T> scoped_query{ *this };
 		if (scoped_query.order_.empty()) {
-			scoped_query.add_order(std::format("{} DESC", T::st_primary_key()));
+			scoped_query.add_order(std::format("{} DESC", connection_->escape(T::st_primary_key())));
 		} else {
 			scoped_query.add_order(reverse_order(scoped_query.order_));
 		}

@@ -2,6 +2,8 @@
 
 All queries start with `ar::query<T>()`, where `T` is a model class. The query builder returns a chainable object — build up the query, then execute it with a terminal method.
 
+The library quotes the table and primary-key names it puts into SQL (see [Table and Primary-Key Names](models.md#table-and-primary-key-names)). The strings you pass to `where`, `order`, `select` and the other builders are SQL as written. The SQL in the comments below is SQLite's and MySQL's, which quote with backticks.
+
 ```cpp
 #include <activerecord/sql_builder.h>
 
@@ -90,7 +92,7 @@ Add `DISTINCT` to the SELECT:
 
 ```cpp
 ar::query<User>().select("role").distinct()
-// SELECT DISTINCT role FROM users
+// SELECT DISTINCT role FROM `users`
 ```
 
 Calling `distinct()` twice has no effect — it's idempotent.
@@ -193,7 +195,7 @@ User admin = ar::query<User>().where("role = ?", "admin").first_or_throw();
 
 ### last() and last_or_throw()
 
-Returns the last matching record. If no ORDER BY is set, orders by primary key DESC. If an ORDER BY exists, it reverses the direction:
+Returns the last matching record. If no ORDER BY is set, orders by the quoted primary key DESC. If an ORDER BY exists, it reverses the direction:
 
 ```cpp
 auto newest = ar::query<User>().order("created_at ASC").last();
@@ -305,7 +307,7 @@ auto q = ar::query<User>()
     .limit(10);
 
 std::cout << q.to_sql() << '\n';
-// SELECT * FROM users WHERE active = ? ORDER BY name ASC LIMIT 10
+// SELECT * FROM `users` WHERE active = ? ORDER BY name ASC LIMIT 10
 ```
 
 ### bind_values()

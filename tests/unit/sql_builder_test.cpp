@@ -10,7 +10,10 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/sql_builder.h>
+#include <format>
 #include <gtest/gtest.h>
+#include <string>
+#include <string_view>
 
 using namespace ar;
 
@@ -47,6 +50,12 @@ class delete_sql_builder_for_test : public sql_builder {
 	std::string build_delete_public() const { return build_delete(); }
 };
 
+// Quotes like SQL Server, to show the builder uses the connection's escape()
+class bracket_connection : public mock_connection {
+  public:
+	std::string escape(std::string_view str) const override { return std::format("[{}]", str); }
+};
+
 class mock_delete_limit_connection : public mock_connection {
   public:
 	bool accepts_limit_and_order_for_update_and_delete() const override { return true; }
@@ -64,7 +73,7 @@ TEST(SqlBuilderTest, BasicSelect) {
 	std::string sql = builder.to_string();
 
 	EXPECT_NE(std::string::npos, sql.find("SELECT *"));
-	EXPECT_NE(std::string::npos, sql.find("FROM users"));
+	EXPECT_NE(std::string::npos, sql.find("FROM `users`"));
 }
 
 TEST(SqlBuilderTest, SelectWithColumns) {
@@ -210,7 +219,7 @@ TEST(SqlBuilderTest, CompleteSelectQuery) {
 	std::string sql = builder.to_string();
 
 	EXPECT_NE(std::string::npos, sql.find("SELECT id, name"));
-	EXPECT_NE(std::string::npos, sql.find("FROM users"));
+	EXPECT_NE(std::string::npos, sql.find("FROM `users`"));
 	EXPECT_NE(std::string::npos, sql.find("WHERE age > ?"));
 	EXPECT_NE(std::string::npos, sql.find("ORDER BY name ASC"));
 	EXPECT_NE(std::string::npos, sql.find("LIMIT 10"));
@@ -231,7 +240,7 @@ TEST(SqlBuilderTest, BasicInsert) {
 	builder.insert(names, values);
 	std::string sql = builder.to_string();
 
-	EXPECT_NE(std::string::npos, sql.find("INSERT INTO users"));
+	EXPECT_NE(std::string::npos, sql.find("INSERT INTO `users`"));
 	EXPECT_NE(std::string::npos, sql.find("name"));
 	EXPECT_NE(std::string::npos, sql.find("email"));
 	EXPECT_NE(std::string::npos, sql.find("age"));
@@ -255,7 +264,7 @@ TEST(SqlBuilderTest, InsertSingleColumn) {
 	builder.insert(names, values);
 	std::string sql = builder.to_string();
 
-	EXPECT_NE(std::string::npos, sql.find("INSERT INTO users"));
+	EXPECT_NE(std::string::npos, sql.find("INSERT INTO `users`"));
 	EXPECT_NE(std::string::npos, sql.find("(`name`)"));
 	EXPECT_NE(std::string::npos, sql.find("VALUES(?)"));
 }
@@ -274,7 +283,7 @@ TEST(SqlBuilderTest, BasicUpdate) {
 	builder.update(names, values);
 	std::string sql = builder.to_string();
 
-	EXPECT_NE(std::string::npos, sql.find("UPDATE users"));
+	EXPECT_NE(std::string::npos, sql.find("UPDATE `users`"));
 	EXPECT_NE(std::string::npos, sql.find("SET"));
 	EXPECT_NE(std::string::npos, sql.find('?'));
 }
@@ -290,7 +299,7 @@ TEST(SqlBuilderTest, UpdateWithWhere) {
 	builder.add_where("id = ?", { 5 });
 	std::string sql = builder.to_string();
 
-	EXPECT_NE(std::string::npos, sql.find("UPDATE users"));
+	EXPECT_NE(std::string::npos, sql.find("UPDATE `users`"));
 	EXPECT_NE(std::string::npos, sql.find("WHERE id = ?"));
 
 	const attribute_vector& bind_values = builder.get_bind_values();
@@ -310,7 +319,7 @@ TEST(SqlBuilderTest, DeleteWithWhereUsesBindValues) {
 	builder.add_where("id = ?", { 7 });
 	std::string sql = builder.build_delete_public();
 
-	EXPECT_EQ("DELETE FROM users WHERE id = ?", sql);
+	EXPECT_EQ("DELETE FROM `users` WHERE id = ?", sql);
 	const attribute_vector& bind_values = builder.get_bind_values();
 	ASSERT_EQ(1, bind_values.size());
 	EXPECT_EQ(7, bind_values[0].as_integer());
@@ -325,7 +334,7 @@ TEST(SqlBuilderTest, DeleteWithOrderAndLimitOnAcceptingAdapter) {
 	builder.set_limit(2);
 
 	std::string sql = builder.build_delete_public();
-	EXPECT_EQ("DELETE FROM users WHERE active = ? ORDER BY id DESC LIMIT 2", sql);
+	EXPECT_EQ("DELETE FROM `users` WHERE active = ? ORDER BY id DESC LIMIT 2", sql);
 
 	const attribute_vector& bind_values = builder.get_bind_values();
 	ASSERT_EQ(1, bind_values.size());
@@ -357,7 +366,7 @@ TEST(SqlBuilderTest, DmlOmitsOrderOnNonAcceptingAdapter) {
 	remove.remove();
 	remove.add_where("active = ?", { false });
 	remove.add_order("id");
-	EXPECT_EQ("DELETE FROM users WHERE active = ?", remove.to_string());
+	EXPECT_EQ("DELETE FROM `users` WHERE active = ?", remove.to_string());
 
 	sql_builder update(conn, "users");
 	update.update({ "name" }, { "Jane" });
@@ -400,4 +409,25 @@ TEST(SqlBuilderTest, DmlOffsetThrowsOnAcceptingAdapter) {
 	expect_dml_bounds_throw(conn, -1, 2);
 	expect_dml_bounds_throw(conn, 0, 0);
 	expect_dml_bounds_throw(conn, 3, 2);
+}
+
+TEST(SqlBuilderTest, GeneratedStatementsQuoteTheTable) {
+	sql_builder builder(std::make_shared<bracket_connection>(), "order");
+	EXPECT_EQ("SELECT * FROM [order]", builder.to_string());
+
+	builder.insert({}, {});
+	EXPECT_EQ("INSERT INTO [order] DEFAULT VALUES", builder.to_string());
+	builder.insert({ "user" }, { 1 });
+	EXPECT_EQ("INSERT INTO [order]([user]) VALUES(?)", builder.to_string());
+
+	builder.update({ "user" }, { 1 });
+	EXPECT_EQ("UPDATE [order] SET [user] = ?", builder.to_string());
+
+	builder.remove();
+	EXPECT_EQ("DELETE FROM [order]", builder.to_string());
+}
+
+TEST(SqlBuilderTest, PreQuotedTablePassesThrough) {
+	const sql_builder builder(std::make_shared<mock_connection>(), "`sales`.`orders`");
+	EXPECT_EQ("SELECT * FROM `sales`.`orders`", builder.to_string());
 }

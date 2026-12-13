@@ -609,18 +609,18 @@ TEST_F(CallbacksTest, ModelWithoutHooksSendsOneStatementPerOperation) {
 	mark();
 	ASSERT_TRUE(plain.save());
 	EXPECT_EQ(sql_since_mark(), 1U);
-	EXPECT_TRUE(last_sql().starts_with("INSERT INTO cb_plain"));
+	EXPECT_TRUE(last_sql().starts_with("INSERT INTO `cb_plain`"));
 
 	plain.title = "b";
 	mark();
 	ASSERT_TRUE(plain.save());
 	EXPECT_EQ(sql_since_mark(), 1U);
-	EXPECT_TRUE(last_sql().starts_with("UPDATE cb_plain"));
+	EXPECT_TRUE(last_sql().starts_with("UPDATE `cb_plain`"));
 
 	mark();
 	ASSERT_TRUE(plain.destroy());
 	EXPECT_EQ(sql_since_mark(), 1U);
-	EXPECT_TRUE(last_sql().starts_with("DELETE FROM cb_plain"));
+	EXPECT_TRUE(last_sql().starts_with("DELETE FROM `cb_plain`"));
 }
 
 TEST_F(CallbacksTest, EmptyHooksSendTheSameStatements) {
