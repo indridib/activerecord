@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0, 2026-12-14
+
+The first stable release: from here on, breaking API changes wait for a new major version.
 
 ### Changed
 
