@@ -5,7 +5,7 @@ vcpkg_from_github(
     OUT_SOURCE_PATH SOURCE_PATH
     REPO indridib/activerecord
     REF "v${VERSION}"
-    SHA512 c9a342f1ac2d8683a1c884c1dceef0f9dc94098904748a9870d58f3a85e986636644eec249bef1c715f62eceab6c85f467dcfbe02dcdef2246aa761fa91b30b5
+    SHA512 77c316d866e88de860cecea6ac31c9e7cb05926814122789cf4fbca985efdc930a3373ac0ee743d17b23bb9497ffc7abbd1fa2437eaf8356f67548a257dea0fb
     HEAD_REF main
 )
 
