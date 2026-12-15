@@ -13,7 +13,11 @@
 #include <activerecord/attribute.h>
 #include <activerecord/datetime.h>
 #include <activerecord/model.h>
+#include <format>
 #include <gtest/gtest.h>
+#include <stdexcept>
+#include <string>
+#include <vector>
 
 using namespace ar;
 using namespace ar::test;
@@ -53,6 +57,40 @@ class NativeTime : public model {
 	static const char* st_table_name() { return "native_times"; }
 	static const char* st_primary_key() { return "id"; }
 };
+
+// A model over one native time-of-day or offset column, recreated per case
+class NativeClock : public model {
+  public:
+	NativeClock() : model(st_table_name(), st_primary_key()) {}
+	static const char* st_table_name() { return "native_clock"; }
+	static const char* st_primary_key() { return "id"; }
+};
+
+// A native column value and how it must read back: exact text, or a datetime of 2024-06-15 14:30:45
+struct native_clock_case {
+	std::string column_type{};
+	std::string literal{};
+	std::string text{}; // empty: expect the datetime
+};
+
+std::vector<native_clock_case> native_clock_cases(AdapterType type) {
+	switch (type) {
+	case AdapterType::SQLite:
+		return {};
+	case AdapterType::MySQL:
+		return { { "TIME", "14:30:45", "14:30:45" },
+				 { "TIME", "-12:30:00", "-12:30:00" },
+				 { "TIME", "838:59:59", "838:59:59" } };
+	case AdapterType::PostgreSQL:
+		return { { "TIME", "14:30:45.25", "14:30:45.25" },
+				 { "TIME", "24:00:00", "24:00:00" },
+				 { "TIMETZ", "14:30:45.25+05:30", "14:30:45.25+05:30" } };
+	case AdapterType::MSSQL:
+		return { { "TIME", "14:30:45.1234567", "14:30:45.1234567" },
+				 { "DATETIMEOFFSET", "2024-06-15 14:30:45.1234567 +05:30", "" } };
+	}
+	return {};
+}
 
 class DateTimeIntegrationTest : public AdapterTest {
   protected:
@@ -285,6 +323,67 @@ TEST_P(DateTimeIntegrationTest, NativeColumnReadsAsDatetime) {
 	EXPECT_EQ(14, value.hour());
 	EXPECT_EQ(30, value.minute());
 	EXPECT_EQ(45, value.second());
+}
+
+// Time-of-day columns stay text, as in PHP ActiveRecord; SQL Server datetimeoffset is a point in time
+TEST_P(DateTimeIntegrationTest, NativeTimeColumns) {
+	const std::vector<native_clock_case> cases{ native_clock_cases(adapter_type()) };
+	if (cases.empty()) {
+		GTEST_SKIP() << "SQLite has no native time-of-day or offset types";
+	}
+	tables_.emplace_back("native_clock");
+
+	for (const native_clock_case& c : cases) {
+		SCOPED_TRACE(c.column_type + " '" + c.literal + "'");
+		drop_table("native_clock");
+		adapter_->query(
+			std::format("CREATE TABLE native_clock ({}, reading {})", pk_column(adapter_type()), c.column_type), {});
+		adapter_->query(std::format("INSERT INTO native_clock (reading) VALUES ('{}')", c.literal), {});
+
+		const attribute reading{ query<NativeClock>().first_or_throw().get("reading") };
+		if (!c.text.empty()) {
+			ASSERT_EQ(type_string, reading.type());
+			EXPECT_EQ(c.text, reading.as_string());
+			continue;
+		}
+		ASSERT_EQ(type_date, reading.type());
+		const datetime value{ reading.as_date() };
+		EXPECT_EQ(2024, value.year());
+		EXPECT_EQ(6, value.month());
+		EXPECT_EQ(15, value.day());
+		EXPECT_EQ(14, value.hour());
+		EXPECT_EQ(30, value.minute());
+		EXPECT_EQ(45, value.second());
+	}
+}
+
+// A datetime holds 1970-9999 only: an earlier native value throws on read instead of arriving as text
+TEST_P(DateTimeIntegrationTest, NativeDateBefore1970Throws) {
+	std::string column_type{};
+	std::string literal{};
+	switch (adapter_type()) {
+	case AdapterType::SQLite:
+		GTEST_SKIP() << "SQLite has no native date types";
+	case AdapterType::MySQL:
+		column_type = "DATETIME";
+		literal = "1965-03-01 12:00:00";
+		break;
+	case AdapterType::PostgreSQL:
+		column_type = "TIMESTAMP";
+		literal = "1965-03-01 12:00:00";
+		break;
+	case AdapterType::MSSQL:
+		column_type = "DATETIMEOFFSET";
+		literal = "1900-01-01 00:00:00 +00:00";
+		break;
+	}
+	tables_.emplace_back("native_clock");
+	drop_table("native_clock");
+	adapter_->query(std::format("CREATE TABLE native_clock ({}, reading {})", pk_column(adapter_type()), column_type),
+					{});
+	adapter_->query(std::format("INSERT INTO native_clock (reading) VALUES ('{}')", literal), {});
+
+	EXPECT_THROW(query<NativeClock>().first_or_throw(), std::invalid_argument);
 }
 
 // ============================================================================

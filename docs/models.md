@@ -34,7 +34,7 @@ class User : public ar::model {
 };
 ```
 
-`st_table_name()` and `st_primary_key()` are required for `query<T>` to work. The constructor passes these to the base `model` class.
+`st_table_name()` and `st_primary_key()` are required for `query<T>` to work. The constructor passes these to the base `model` class, which keeps them as views without copying: the names must outlive the model, as string literals and these `static constexpr` functions do.
 
 ### Setting and Getting Attributes
 

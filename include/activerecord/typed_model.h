@@ -379,6 +379,9 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 			throw ex::readonly("Persisted {} cannot be saved without its primary key \"{}\"", table_name(),
 							   get_primary_key());
 		}
+		if (!new_record_) {
+			check_version_room();
+		}
 		if (should_validate && !run_validations()) {
 			return false;
 		}

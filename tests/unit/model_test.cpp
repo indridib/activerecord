@@ -681,3 +681,35 @@ TEST_F(ModelTest, InsertIdAboveInt64MaxThrowsAndLeavesTheRecordPersisted) {
 	EXPECT_FALSE(m.is_new_record());
 	EXPECT_FALSE(m.attributes_.contains("id"));
 }
+
+// ==============================================================================
+// Optimistic-locking version at its maximum
+// ==============================================================================
+
+class VersionLimitTest : public ::testing::Test {
+  protected:
+	void SetUp() override {
+		config::connection_map connections;
+		connections["default"] = connection_;
+		config::instance().set_connections(connections, "default");
+	}
+
+	std::shared_ptr<counting_connection> connection_{ std::make_shared<counting_connection>() };
+};
+
+TEST_F(VersionLimitTest, UpdateRejectsVersionAtMaximum) {
+	UidModel m;
+	m.make_persisted("uid", 1);
+	m.attributes_["updated_at"] = datetime{ 2024, 6, 15, 10, 0, 0 };
+	m.attributes_["version"] = std::numeric_limits<std::int64_t>::max();
+
+	const std::string clean{ std::to_string(m.attributes_) };
+	EXPECT_THROW(m.save(), ex::activerecord);
+	EXPECT_EQ(clean, std::to_string(m.attributes_));
+
+	m.set("name", "Bob");
+	const std::string dirty{ std::to_string(m.attributes_) };
+	EXPECT_THROW(m.save(), ex::activerecord);
+	EXPECT_EQ(dirty, std::to_string(m.attributes_));
+	EXPECT_EQ(0, connection_->calls);
+}

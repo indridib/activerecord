@@ -238,10 +238,12 @@ public:
 
 These are correctness contracts and should be treated as non-negotiable:
 
-1. **Date/Time as `ar::datetime`**
-   - When reading SQL date/time/timestamp columns from adapters, convert to `ar::datetime`.
-   - Avoid returning raw strings for date/time fields.
+1. **Dates and timestamps as `ar::datetime`**
+   - When reading native date, datetime and timestamp columns (including SQL Server `datetimeoffset`), convert to `ar::datetime`; do not return raw strings for them.
+   - Native time-of-day columns (MySQL `TIME`, PostgreSQL `time`/`timetz`, SQL Server `time`) stay strings exactly as the server sends them, as in PHP ActiveRecord.
+   - SQLite has no native types; its declared-type and column-name rules are unchanged.
    - Normalize adapter-specific timestamp text as needed before parsing.
+   - A native value `ar::datetime` cannot hold throws on read; never fall back to the raw string.
 
 2. **Primary key immutability for persisted records**
    - Persisted model primary keys must not be modified via normal attribute setters.

@@ -357,6 +357,12 @@ Every clang-tidy suppression in the codebase, with its reason. Add new entries h
 | `tests/unit/transaction_test.cpp` | `bugprone-empty-catch` | The exception is the point of the test |
 | `src/adapters/mssql_adapter.cpp` (`check_odbc_error`) | `bugprone-easily-swappable-parameters` | `SQLRETURN` and `SQLSMALLINT` are both `short`; internal helper whose order follows ODBC's (return code, handle type, handle) |
 
+### Kept by decision
+
+| Location | Finding | Reason |
+|----------|---------|--------|
+| `include/activerecord/attribute.h` (`std::to_string` for `ar::attribute` and `ar::attribute_map`) | The standard does not allow adding overloads to `namespace std` | Kept on purpose: `std::to_string(value)` reads like the standard overloads, and every supported compiler accepts it. Moving it to `ar` would break callers |
+
 ### Waived adapter tests
 
 Adapter tests skipped for one adapter because of a known adapter bug. Each is skipped in the test body with `GTEST_SKIP() << "WAIVED: <reason>"` and listed here by full gtest name (`AllAdapters/DatabaseAdapterTest.<Test>/<Adapter>`); `tools/check_adapter_tests.py` rejects any other skip.

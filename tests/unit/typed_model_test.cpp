@@ -59,6 +59,7 @@ class typed_test_connection : public connection {
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector&) override {
 		last_sql = sql;
+		++calls;
 		if (!queued_.empty()) {
 			auto stmt = std::move(queued_.front());
 			queued_.erase(queued_.begin());
@@ -83,6 +84,7 @@ class typed_test_connection : public connection {
 	void queue(std::unique_ptr<statement> stmt) { queued_.push_back(std::move(stmt)); }
 
 	std::string last_sql{};
+	int calls{ 0 };
 
   private:
 	std::vector<std::unique_ptr<statement>> queued_{};
@@ -520,4 +522,69 @@ TEST_F(TypedModelTest, GeneratedQueriesQuoteTableAndPrimaryKey) {
 
 	EXPECT_FALSE(query<typed_user>().order("name ASC").last().has_value());
 	EXPECT_EQ("SELECT * FROM `users` ORDER BY name DESC LIMIT 1", connection_->last_sql);
+}
+
+// A locked model whose before_save hook counts calls and can raise the version
+struct typed_locked : typed_model<typed_locked> {
+	static constexpr auto table_name{ "users" };
+	static constexpr auto primary_key{ "id" };
+
+	using model::attributes_;
+	using model::new_record_;
+
+	long id{};
+	std::string name{};
+	ar::datetime updated_at{};
+	int64_t version{};
+	int before_save_calls{ 0 };
+	bool raise_version{ false };
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&typed_locked::id>("id"), ar::col<&typed_locked::name>("name"),
+						   ar::col<&typed_locked::updated_at>("updated_at"),
+						   ar::col<&typed_locked::version>("version"));
+	}
+
+	bool before_save() {
+		++before_save_calls;
+		if (raise_version) {
+			version = std::numeric_limits<int64_t>::max();
+		}
+		return true;
+	}
+
+	void make_persisted(int64_t loaded_version) {
+		attributes_["id"] = 1;
+		attributes_["name"] = "Alice";
+		attributes_["updated_at"] = ar::datetime{ 2024, 6, 15, 10, 0, 0 };
+		attributes_["version"] = loaded_version;
+		new_record_ = false;
+		sync_from_attributes();
+		reset_dirty();
+	}
+};
+
+TEST_F(TypedModelTest, SaveRejectsVersionAtMaximum) {
+	typed_locked user;
+	user.make_persisted(std::numeric_limits<int64_t>::max());
+	user.name = "Bob";
+	const std::string before{ std::to_string(user.attributes_) };
+
+	EXPECT_THROW(user.save(), ex::activerecord);
+	EXPECT_EQ(0, user.before_save_calls);
+	EXPECT_EQ(before, std::to_string(user.attributes_));
+	EXPECT_EQ(0, connection_->calls);
+}
+
+TEST_F(TypedModelTest, SaveRejectsVersionRaisedToMaximum) {
+	typed_locked user;
+	user.make_persisted(5);
+	user.name = "Bob";
+	user.raise_version = true;
+	const ar::attribute updated_at{ user.attributes_.at("updated_at") };
+
+	EXPECT_THROW(user.save(), ex::activerecord);
+	EXPECT_EQ(1, user.before_save_calls);
+	EXPECT_EQ(updated_at.as_date().timestamp(), user.attributes_.at("updated_at").as_date().timestamp());
+	EXPECT_EQ(0, connection_->calls);
 }

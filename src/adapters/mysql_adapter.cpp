@@ -318,10 +318,7 @@ attribute mysql_statement::field_as_attribute(MYSQL_RES* metadata, MYSQL_BIND* b
 	case MYSQL_TYPE_DATE:
 		return value.empty() ? attribute() : attribute(datetime::parse(normalize_mysql_datetime(value)));
 
-	case MYSQL_TYPE_TIME:
-		return value.empty() ? attribute()
-							 : attribute(datetime::parse(std::string("1970-01-01 ") + normalize_mysql_datetime(value)));
-
+	case MYSQL_TYPE_TIME: // a time of day or a duration, not a point in time: kept as text, as in PHP ActiveRecord
 	case MYSQL_TYPE_STRING:
 	case MYSQL_TYPE_VAR_STRING:
 	case MYSQL_TYPE_VARCHAR:

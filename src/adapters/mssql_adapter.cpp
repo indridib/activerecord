@@ -142,6 +142,9 @@ std::string sql_state(SQLSMALLINT handle_type, SQLHANDLE handle) {
 	return reinterpret_cast<const char*>(state.data());
 }
 
+// The driver's datetimeoffset type (msodbcsql.h, which unixODBC builds do not have)
+constexpr SQLSMALLINT SQL_SS_TIMESTAMPOFFSET{ -155 };
+
 bool is_character_type(SQLSMALLINT data_type) {
 	switch (data_type) {
 	case SQL_CHAR:
@@ -479,12 +482,10 @@ attribute mssql_statement::field_as_attribute(SQLHSTMT stmt, unsigned short colu
 
 	case SQL_TYPE_DATE:
 	case SQL_TYPE_TIMESTAMP:
+	case SQL_SS_TIMESTAMPOFFSET:
 		return { datetime::parse(normalize_mssql_datetime(value_str)) };
 
-	case SQL_TYPE_TIME:
-		return { datetime::parse(std::string("1970-01-01 ") + normalize_mssql_datetime(value_str)) };
-
-	default:
+	default: // includes time of day (SQL_TYPE_TIME, the driver's TIME2): kept as text, as in PHP ActiveRecord
 		return { value_str };
 	}
 }

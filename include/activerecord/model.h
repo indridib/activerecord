@@ -18,6 +18,7 @@
 #include <activerecord/sql_builder.h>
 #include <cstdint>
 #include <format>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -35,6 +36,9 @@ class model {
   public:
 	/**
 	 * Constructor for a model.
+	 *
+	 * The table and primary-key names are not copied: they must outlive the model, as string literals and the
+	 * static constexpr names in the docs do.
 	 *
 	 * @param table_name - name of the database table this model is connected to.
 	 * @param primary_key - name of the primary key of the table.
@@ -544,6 +548,14 @@ class model {
 		track_record_metadata_ = track_record_metadata;
 	}
 
+	// Throws if the optimistic-locking version cannot be incremented.
+	void check_version_room() const {
+		if (manages("version") && !attributes_.at("version").is_null() &&
+			attributes_.at("version").as_integer() == std::numeric_limits<std::int64_t>::max()) {
+			throw ex::activerecord("Unable to update {}: version is at its maximum", table_name_);
+		}
+	}
+
 	/**
 	 * Issue an UPDATE SQL statement for this model's dirty attributes.
 	 *
@@ -553,6 +565,7 @@ class model {
 	 */
 	bool update(bool should_validate = true) {
 		verify_not_readonly("update");
+		check_version_room();
 
 		if (!is_dirty()) {
 			return true;
@@ -564,13 +577,14 @@ class model {
 			throw ex::activerecord("Unable to update, no primary key defined for {}", table_name_);
 		}
 
+		// Validators may have changed the version since the first check
+		check_version_room();
+		const bool has_version{ manages("version") && !attributes_.at("version").is_null() };
+		const int64_t old_version{ has_version ? get("version").as_integer() : 0 };
+
 		set_timestamps_for_update();
 
-		// Optimistic locking: capture old version before incrementing
-		const bool has_version{ manages("version") && !attributes_.at("version").is_null() };
-		int64_t old_version{ 0 };
 		if (has_version) {
-			old_version = get("version").as_integer();
 			attributes_["version"] = attribute(old_version + 1);
 			flag_dirty("version");
 		}
