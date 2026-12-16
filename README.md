@@ -90,6 +90,8 @@ vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports --triplet
 vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports
 ```
 
+On Windows the `mysql` feature needs a port that names 1.0.1 or later.
+
 In manifest mode, add `activerecord` to your `vcpkg.json` (for example `{ "name": "activerecord", "features": ["mysql"] }`) and list the port directory in `vcpkg-configuration.json`:
 
 ```json

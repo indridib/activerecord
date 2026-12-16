@@ -120,7 +120,7 @@ template <class Member, class V> constexpr default_literal make_default(V value)
 	} else {
 		literal.kind = default_literal::kind_type::real;
 		// NaN compares unequal to itself; infinities and too-wide values fall outside double's range
-		literal.invalid = value != value || value > std::numeric_limits<double>::max() ||
+		literal.invalid = value != value || value > (std::numeric_limits<double>::max)() ||
 						  value < std::numeric_limits<double>::lowest();
 		literal.real = literal.invalid ? 0.0 : static_cast<double>(value);
 	}

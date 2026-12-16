@@ -146,7 +146,7 @@ inline void sort_unique(std::vector<std::int64_t>& ids) {
 
 /** The bind values of the chunk of ids that starts at first. */
 inline attribute_vector chunk_at(const std::vector<std::int64_t>& ids, std::size_t first) {
-	const std::size_t last{ std::min(ids.size(), first + preload_chunk) };
+	const std::size_t last{ (std::min)(ids.size(), first + preload_chunk) };
 	attribute_vector chunk{};
 	chunk.reserve(last - first);
 	for (std::size_t i = first; i < last; ++i) {

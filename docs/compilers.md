@@ -9,7 +9,7 @@ ActiveRecord C++ is built and tested on Windows with MSVC (Visual Studio 2022) a
 **Compiler:** Visual Studio 2022, kept up to date
 
 **Why MSVC on Windows?**
-- ✅ **Static Linking** - No DLL dependencies, single executable deployment
+- ✅ **Static Linking** - No DLL dependencies, single executable deployment (the default `x64-windows-static` triplet; with `x64-windows` the client libraries are DLLs)
 - ✅ **C++23 support** - Everything the library uses, plus std::expected and std::print
 - ✅ **Native vcpkg Integration** - Seamless package management
 - ✅ **Optimal Windows Performance** - Native toolchain, best optimization

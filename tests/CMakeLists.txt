@@ -49,6 +49,7 @@ add_executable(unit_tests
   unit/ddl_test.cpp
   unit/relations_test.cpp
   unit/callbacks_test.cpp
+  unit/windows_h_test.cpp
 )
 
 target_link_libraries(unit_tests PRIVATE

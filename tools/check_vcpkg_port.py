@@ -10,7 +10,8 @@ Usage: check_vcpkg_port.py {local|tag} <work-dir> [--hash-probe]
 
 Every row starts from empty row directories under <work-dir> and uses
 --binarysource=clear. A row passes when vcpkg exits 0 and prints no warning diagnostic
-(WARNING_RE, any case: "warning:", "CMake Warning at", "warning C4996:"), the installed config asks for exactly the enabled adapters' packages, both configurations'
+(WARNING_RE, any case: "warning:", "CMake Warning at", "warning C4996:") outside the
+dependencies' builds, the installed config asks for exactly the enabled adapters' packages, both configurations'
 target files and link commands name their own library, the MSVC runtime matches the
 triplet, and the in-repo consumer builds and prints "package consumer OK" in Release and
 Debug. An expected refusal must fail in vcpkg's planner, before any build.
@@ -59,6 +60,24 @@ failures = []
 
 # Warning diagnostics, not the word: an install path such as C:/ar-build/warning/port must not match
 WARNING_RE = re.compile(r"\bwarning(\s*\(dev\))?(\s+[a-z]+\d+)?\s*(:|at\s)", re.IGNORECASE)
+# vcpkg starts our build with "Building activerecord[features]:triplet@..." or, core only, "Building activerecord:..."
+BUILDING_RE = re.compile(r"^Building activerecord[\[:]", re.MULTILINE)
+# Each port's section of vcpkg's output starts with "Installing n/m <port>[features]:triplet@..."
+INSTALLING_RE = re.compile(r"^Installing \d+/\d+ ([^\s\[:]+)")
+
+
+def port_warnings(log):
+    """Warning lines outside other ports' sections: a dependency's warnings are not ours to
+    fix. The preamble, activerecord's own section and what follows it all count."""
+    found = []
+    port = None
+    for line in log.splitlines():
+        installing = INSTALLING_RE.match(line)
+        if installing and port != "activerecord":
+            port = installing.group(1)
+        if port in (None, "activerecord") and WARNING_RE.search(line):
+            found.append(line)
+    return found
 
 
 def fail(row, message):
@@ -273,7 +292,9 @@ def run_row(work, overlay, variant, triplet, features, refusal=False):
         else:
             print(f"OK {row}: refused by vcpkg", flush=True)
         return
-    warnings = [line for line in log.splitlines() if WARNING_RE.search(line)]
+    warnings = port_warnings(log)
+    if code == 0 and not BUILDING_RE.search(log):
+        return fail(row, f"the log does not show the activerecord build\n{log[-3000:]}")
     if code or warnings:
         return fail(row, f"vcpkg install exit {code}, warnings {warnings}\n{log[-3000:]}")
     cache = row_dir / "buildtrees" / "activerecord" / f"{triplet}-rel" / "CMakeCache.txt"
@@ -323,7 +344,9 @@ def main():
         overlay = local_overlay(work)
         if WINDOWS:
             rows = [("x64-windows-static", "sqlite"), ("x64-windows-static", "sqlite,mssql"),
-                    ("x64-windows", "sqlite"), ("x64-windows", "sqlite,mssql"), ("x64-windows-static", "core")]
+                    ("x64-windows-static", "sqlite,mysql,postgresql"), ("x64-windows", "sqlite"),
+                    ("x64-windows", "sqlite,mssql"), ("x64-windows", "sqlite,mysql,postgresql"),
+                    ("x64-windows-static", "core")]
         else:
             rows = [("x64-linux", "sqlite"), ("x64-linux", "sqlite,mysql,postgresql")]
     else:

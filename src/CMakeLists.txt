@@ -12,6 +12,10 @@ add_library(activerecord::activerecord ALIAS activerecord)
 # install overwrites the first (activerecord.lib), and MSVC consumers then link a
 # library with the wrong runtime and iterator-debug level.
 set_target_properties(activerecord PROPERTIES DEBUG_POSTFIX "d")
+# Client headers such as mysql.h include windows.h, whose min/max macros break std::max.
+if(WIN32)
+  target_compile_definitions(activerecord PRIVATE NOMINMAX)
+endif()
 
 # Records a find_dependency() call for the installed package config
 # (cmake/activerecord-config.cmake.in): one per dependency package this build links,

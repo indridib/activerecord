@@ -551,7 +551,7 @@ class model {
 	// Throws if the optimistic-locking version cannot be incremented.
 	void check_version_room() const {
 		if (manages("version") && !attributes_.at("version").is_null() &&
-			attributes_.at("version").as_integer() == std::numeric_limits<std::int64_t>::max()) {
+			attributes_.at("version").as_integer() == (std::numeric_limits<std::int64_t>::max)()) {
 			throw ex::activerecord("Unable to update {}: version is at its maximum", table_name_);
 		}
 	}

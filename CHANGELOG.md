@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The MySQL adapter did not compile on Windows: `mysql.h` includes `windows.h`, whose `min` and `max` macros broke `std::numeric_limits<T>::max()` and `std::max`. Installing `activerecord[mysql]` through vcpkg on Windows failed.
+- The public headers now compile when a program includes `windows.h` before them without defining `NOMINMAX`.
+
+### Changed
+
+- The MySQL and PostgreSQL adapters are now tested on Windows, with the static and the dynamic runtime. See [Supported Versions](docs/support.md#supported-versions).
+
 ## 1.0.0, 2026-12-14
 
 The first stable release: from here on, breaking API changes wait for a new major version.

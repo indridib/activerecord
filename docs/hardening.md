@@ -14,16 +14,16 @@ This implements the project rule "We don't like warnings in our compiled code" (
 | 4 | clang-tidy | WSL / Linux | Builds (findings are errors); log contains no `warning:` lines |
 | 5 | ASan + UBSan | WSL / Linux | `ctest` 100%, no sanitizer report in the output |
 | 6 | MySQL + PostgreSQL adapter runs | WSL / Linux | Adapter tests ran against the real servers; only documented waivers skipped |
-| 7 | MS-SQL (MSVC Release + Debug) | Windows | Builds (warnings are errors), `ctest` 100%, MS-SQL tests ran; only documented waivers skipped |
+| 7 | Windows adapter runs (MSVC Release + Debug, static and dynamic runtime) | Windows | Builds (warnings are errors), `ctest` 100%, MS-SQL, MySQL and PostgreSQL tests ran against the real servers; only documented waivers skipped |
 | 8 | Installed package | WSL / Linux and Windows | `find_package(activerecord)` works from an install: the in-repo consumer configures, builds (warnings are errors) and runs; the config requires only the enabled adapters' packages |
-| 9 | vcpkg overlay port | WSL / Linux and Windows | `vcpkg install` through [ports/activerecord](../ports/activerecord) succeeds with no warning line on every row of the matrix, from this checkout and from the release tag; the consumer builds and runs against each install in Release and Debug |
+| 9 | vcpkg overlay port | WSL / Linux and Windows | `vcpkg install` through [ports/activerecord](../ports/activerecord) succeeds with no warning line outside the dependencies' builds on every row of the matrix, from this checkout and from the release tag; the consumer builds and runs against each install in Release and Debug |
 | 10 | Doc examples | WSL / Linux | Every `cpp` block in README.md and docs/ compiles or is skipped by a marker with a reason, and every public header compiles on its own; the script prints `OK`
 
-Checks 2-5 build with the MySQL and PostgreSQL adapters enabled, so they need the WSL database servers below. SQLite is always on. Do not run the Windows and WSL checks at the same time: both use the repo's `vcpkg/`, which allows one install at a time (the second waits on `vcpkg/.vcpkg-root`).
+Checks 2-5 and 7 build with the MySQL and PostgreSQL adapters enabled, so they need the WSL database servers below. SQLite is always on. Do not run the Windows and WSL checks at the same time: both use the repo's `vcpkg/`, which allows one install at a time (the second waits on `vcpkg/.vcpkg-root`), and the same database servers.
 
 ## Prerequisites
 
-**Windows:** Visual Studio 2022 17.9+ with the C++ workload, and Python 3 for the check-7 script. `build.bat` bootstraps vcpkg on first run.
+**Windows:** Visual Studio 2022 17.9+ with the C++ workload, and Python 3 for the check 7 and 9 scripts. Check 7 reaches the WSL database servers at `127.0.0.1`, which WSL 2 forwards to Windows by default (`localhostForwarding`). `build.bat` bootstraps vcpkg on first run.
 
 **WSL / Linux:** Ubuntu 24.04 (older releases ship compilers too old for C++23):
 
@@ -175,30 +175,40 @@ Each adapter must print `OK: <n> test case(s) completed, no unwaived skips`; the
 
 For PostgreSQL use the unit `postgresql@16-main` and `PostgreSQL` in the filter and message.
 
-### 7. MS-SQL (Windows PowerShell, from the repo root)
+### 7. Windows adapter runs (Windows PowerShell, from the repo root)
 
-`build.bat` stays SQLite-only. The MS-SQL build uses its own directory outside the repo:
+`build.bat` stays SQLite-only. This check builds every adapter in two fresh directories outside the repo, one per MSVC runtime: `static` uses the default `x64-windows-static` triplet, `dynamic` the `x64-windows` triplet with the DLL runtime, where `libmysql` and `libpq` are DLLs copied next to the test programs. MySQL and PostgreSQL tests reach the WSL servers, so WSL must be running.
 
 ```powershell
 $AR = "C:\ar-build"   # any build directory outside the repo
-cmake -S . -B "$AR\mssql" -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$PWD\vcpkg\scripts\buildsystems\vcpkg.cmake" `
-  -DAR_BUILD_TESTS=ON -DAR_SQLITE=ON -DAR_MSSQL=ON
-foreach ($cfg in "Release", "Debug") {
-  cmake --build "$AR\mssql" --config $cfg; if ($LASTEXITCODE) { throw "build $cfg failed" }
-  ctest --test-dir "$AR\mssql" -C $cfg --output-on-failure; if ($LASTEXITCODE) { throw "ctest $cfg failed" }
-  & "$AR\mssql\tests\$cfg\integration_tests.exe" --gtest_filter="AllAdapters/*/MSSQL:MssqlUnicodeTest.*" "--gtest_output=xml:$AR\MSSQL-$cfg.xml"
-  if ($LASTEXITCODE) { throw "MSSQL tests $cfg failed" }
-  python tools\check_adapter_tests.py "$AR\MSSQL-$cfg.xml" docs\hardening.md; if ($LASTEXITCODE) { throw "MSSQL check $cfg failed" }
+$groups = [ordered]@{ MSSQL = "AllAdapters/*/MSSQL"; MssqlUnicode = "MssqlUnicodeTest.*"
+                      MySQL = "AllAdapters/*/MySQL"; PostgreSQL = "AllAdapters/*/PostgreSQL" }
+foreach ($tree in "static", "dynamic") {
+  $B = "$AR\adapters-$tree"; if (Test-Path $B) { cmd /c "rd /s /q `"$B`"" }
+  $extra = @(); if ($tree -eq "dynamic") { $extra += "-DVCPKG_TARGET_TRIPLET=x64-windows", '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>DLL' }
+  cmake -S . -B $B -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$PWD\vcpkg\scripts\buildsystems\vcpkg.cmake" `
+    -DAR_BUILD_TESTS=ON -DAR_SQLITE=ON -DAR_MSSQL=ON -DAR_MYSQL=ON -DAR_POSTGRES=ON @extra
+  if ($LASTEXITCODE) { throw "configure $tree failed" }
+  foreach ($cfg in "Release", "Debug") {
+    cmake --build $B --config $cfg; if ($LASTEXITCODE) { throw "build $tree $cfg failed" }
+    ctest --test-dir $B -C $cfg --output-on-failure; if ($LASTEXITCODE) { throw "ctest $tree $cfg failed" }
+    foreach ($g in $groups.Keys) {
+      $xml = "$AR\$tree-$g-$cfg.xml"
+      & "$B\tests\$cfg\integration_tests.exe" "--gtest_filter=$($groups[$g])" "--gtest_output=xml:$xml"
+      if ($LASTEXITCODE) { throw "$g tests $tree $cfg failed" }
+      python tools\check_adapter_tests.py $xml docs\hardening.md; if ($LASTEXITCODE) { throw "$g check $tree $cfg failed" }
+    }
+  }
 }
 ```
 
-The filter adds `MssqlUnicodeTest`, the SQL Server-only Unicode tests, so the report shows each of their cases too. Each records the database collation as a `collation` property in the XML.
+Each group runs and is checked on its own, so one group's completed cases cannot hide another that did not run. `MssqlUnicode` is the SQL Server-only Unicode suite; each of its cases records the database collation as a `collation` property in the XML. The block throws on the first failure; it passes only if every tree, configuration and group printed `OK`.
 
 **Outage proof** (elevated PowerShell, from the repo root):
 
 ```powershell
 $AR = "C:\ar-build"   # as in check 7
-$T = "$AR\mssql\tests\Release\integration_tests.exe"; if (-not (Test-Path $T)) { throw "build check 7 first" }
+$T = "$AR\adapters-static\tests\Release\integration_tests.exe"; if (-not (Test-Path $T)) { throw "build check 7 first" }
 try {
   Stop-Service MSSQLSERVER -Force
   $out = & $T --gtest_filter="AllAdapters/*/MSSQL" 2>&1 | Out-String; $rc = $LASTEXITCODE
@@ -208,7 +218,7 @@ try {
 
 ### 8. Installed package (`find_package`)
 
-Installs the library, then builds [tests/package_consumer](../tests/package_consumer) against the install: a separate CMake project that calls `find_package(activerecord CONFIG REQUIRED)`, saves and reloads one model through SQLite, and prints `package consumer OK`. The consumer uses the vcpkg toolchain in classic mode, pointed at the library build's `vcpkg_installed` tree, so it finds the same dependency packages (and vcpkg's package wrappers) a downstream vcpkg user would. Each variant also checks that the generated config does not ask for packages of adapters that were off.
+Installs the library, then builds [tests/package_consumer](../tests/package_consumer) against the install: a separate CMake project that calls `find_package(activerecord CONFIG REQUIRED)`, saves and reloads one model through SQLite, and prints `package consumer OK`. The consumer uses the vcpkg toolchain in classic mode, pointed at the library build's `vcpkg_installed` tree, so it finds the same dependency packages (and vcpkg's package wrappers) a downstream vcpkg user would. Each variant also checks that the generated config does not ask for packages of adapters that were off. On Windows the `db` variant also requires the MySQL and PostgreSQL entries, and `odbc32` in the exported link interface: SQL Server uses the system ODBC library there, which has no package.
 
 **WSL** (after the shared setup; it does not use `COMMON`):
 
@@ -234,18 +244,25 @@ done
 ```powershell
 $AR = "C:\ar-build"   # any build directory outside the repo
 $TC = "$PWD\vcpkg\scripts\buildsystems\vcpkg.cmake"
-foreach ($variant in "sqlite", "mssql") {
+foreach ($variant in "sqlite", "db") {
   $B = "$AR\pkg-$variant"; $P = "$B-prefix"; $C = "$B-consumer"
   foreach ($d in $B, $P, $C) { if (Test-Path $d) { cmd /c "rd /s /q `"$d`"" } }
-  $extra = @(); if ($variant -eq "mssql") { $extra += "-DAR_MSSQL=ON" }   # array, so @extra splats whole arguments
-  $absent = if ($variant -eq "mssql") { "libmysql|MySQL|PostgreSQL" } else { "libmysql|MySQL|PostgreSQL|ODBC" }
+  $extra = @(); if ($variant -eq "db") { $extra += "-DAR_MSSQL=ON", "-DAR_MYSQL=ON", "-DAR_POSTGRES=ON" }   # array, so @extra splats whole arguments
   cmake -S . -B $B -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$TC" -DAR_BUILD_EXAMPLES=OFF -DAR_SQLITE=ON @extra
   if ($LASTEXITCODE) { throw "configure $variant failed" }
   foreach ($cfg in "Release", "Debug") {
     cmake --build $B --config $cfg; if ($LASTEXITCODE) { throw "build $variant $cfg failed" }
     cmake --install $B --config $cfg --prefix $P; if ($LASTEXITCODE) { throw "install $variant $cfg failed" }
   }
-  if (Select-String -Path "$P\lib\cmake\activerecord\activerecord-config.cmake" -Pattern "find_dependency\((unofficial-)?($absent)") { throw "config $variant requires a disabled adapter" }
+  $config = "$P\lib\cmake\activerecord\activerecord-config.cmake"
+  if ($variant -eq "sqlite") {
+    if (Select-String -Path $config -Pattern "find_dependency\((unofficial-)?(libmysql|MySQL|PostgreSQL|ODBC)") { throw "config $variant requires a disabled adapter" }
+  } else {
+    foreach ($dep in "find_dependency(unofficial-libmysql CONFIG)", "find_dependency(PostgreSQL)") {
+      if (-not (Select-String -Path $config -SimpleMatch $dep)) { throw "config $variant lacks $dep" }
+    }
+    if (-not (Select-String -Path "$P\lib\cmake\activerecord\activerecordTargets.cmake" -SimpleMatch "odbc32")) { throw "link interface $variant lacks odbc32" }
+  }
   cmake -S tests\package_consumer -B $C -G "Visual Studio 17 2022" -A x64 "-DCMAKE_TOOLCHAIN_FILE=$TC" `
     -DVCPKG_TARGET_TRIPLET=x64-windows-static -DVCPKG_MANIFEST_MODE=OFF "-DVCPKG_INSTALLED_DIR=$B\vcpkg_installed" "-DCMAKE_PREFIX_PATH=$P"
   if ($LASTEXITCODE) { throw "consumer configure $variant failed" }
@@ -267,14 +284,14 @@ The library is static and links the database client libraries privately, so the 
 
 | Variant | Platform | Rows (triplet `[features]`) |
 |---------|----------|-----------------------------|
-| `local` | Windows | `x64-windows-static [sqlite]`, `[sqlite,mssql]`, `[core]`; `x64-windows [sqlite]`, `[sqlite,mssql]` |
+| `local` | Windows | `x64-windows-static [sqlite]`, `[sqlite,mssql]`, `[sqlite,mysql,postgresql]`, `[core]`; `x64-windows [sqlite]`, `[sqlite,mssql]`, `[sqlite,mysql,postgresql]` |
 | `local` | WSL | `x64-linux [sqlite]`, `[sqlite,mysql,postgresql]`; `x64-linux [mssql]` must be refused by vcpkg before any build |
 | `tag` | Windows | `x64-windows-static [sqlite]`, `x64-windows [sqlite]` |
 | `tag` | WSL | `x64-linux [sqlite]` |
 
 Each row starts from empty directories (install root, buildtrees, packages, and for `tag` the downloads directory) and uses `--binarysource=clear`, so nothing comes from an earlier run or the binary cache. On Windows both vcpkg and the consumer use the newest Visual Studio 2022 instance (`VCPKG_VISUAL_STUDIO_PATH`, `CMAKE_GENERATOR_INSTANCE`): left alone, vcpkg uses the newest Visual Studio of any version, and a VS 2022 consumer cannot link a library built with a newer STL. A row passes only if:
 
-- `vcpkg install` exits 0, and its output has no warning diagnostic in any case (`warning:`, `CMake Warning at`, `CMake Warning (dev)`, `warning C4996:`). The word alone in a path such as `C:\ar-build\warning\port` does not count;
+- `vcpkg install` exits 0, and its output has no warning diagnostic in any case (`warning:`, `CMake Warning at`, `CMake Warning (dev)`, `warning C4996:`). The word alone in a path such as `C:\ar-build\warning\port` does not count. Warnings in another port's section of the output (each section starts with vcpkg's `Installing n/m <port>` line) are a dependency's, not ours to fix, and do not count: on Windows, `boost-system` (a `libmysql` dependency) always warns about long build paths, and the `libmysql` port warns about an unused option. The preamble, the `activerecord` section and everything after it still count. The log must show the `activerecord` build;
 - the installed config's `find_dependency()` calls and the exported link interface name exactly the enabled adapters' packages and targets;
 - the Release and Debug target files point at `lib/` and `debug/lib/` (`activerecordd`), and the consumer's link command for each configuration names that configuration's library;
 - on Windows, `dumpbin /directives` finds the triplet's runtime (`LIBCMT`/`LIBCMTD` on `x64-windows-static`, `MSVCRT`/`MSVCRTD` on `x64-windows`) in both the installed library and the consumer's object, for each configuration. The consumer gets the `x64-windows` runtime from the script (`-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>DLL`), and links with `/WX`, so a runtime mismatch fails the link;
@@ -372,7 +389,7 @@ _None._
 ## Known gaps
 
 - Sanitizers run only on Linux/Clang. MSVC builds are compiled but not sanitized.
-- MySQL and PostgreSQL are built and tested only on Linux, MS-SQL only on Windows (MSVC). clang-tidy analyzes the MS-SQL adapter only in its Linux (unixODBC) preprocessor view (check 4); it is not analyzed as MSVC compiles it, and it does not run under the sanitizers.
+- MS-SQL is built and tested only on Windows (MSVC); MySQL and PostgreSQL on Linux and Windows. clang-tidy analyzes the MS-SQL adapter only in its Linux (unixODBC) preprocessor view (check 4); it is not analyzed as MSVC compiles it, and it does not run under the sanitizers.
 - The integration suites (`adapter_tests.cpp`, `database_operations_test.cpp`, `datetime_integration_test.cpp`) run on every enabled adapter. Still SQLite-only: `sqlite_adapter_test.cpp` (SQLite-specific behavior) and `QueryBuilderSqlTest` (asserts generated SQL text, which differs per adapter). MS-SQL-only: `mssql_unicode_test.cpp` (UTF-16 binding and reading).
 - `ar::datetime` is always written as a Unix timestamp (INTEGER/BIGINT columns). Reading native DATETIME/TIMESTAMP columns is tested on every adapter; on MySQL, PostgreSQL and MS-SQL, writing to them is not supported or tested (backlog). SQLite has no native date/time type, so a DATETIME-declared column simply stores the integer.
 - `ModelSizeTest.BaseModelSize` pins `sizeof(model)` exactly per standard library (MSVC Release/Debug, libstdc++). Any growth fails on purpose; if it is intended, update the budget in [tests/unit/model_size_test.cpp](../tests/unit/model_size_test.cpp).
