@@ -2,7 +2,7 @@
 
 A C++ implementation of the [Active Record pattern](https://en.wikipedia.org/wiki/Active_record_pattern), influenced by [Ruby on Rails](https://guides.rubyonrails.org/active_record_basics.html) and [PHP ActiveRecord](https://github.com/jpfuentes2/php-activerecord).
 
-> **Status:** stable (1.0.0). Breaking API changes wait for a new major version. Tested on Windows (MSVC) and Linux (GCC, Clang); see [Supported Versions](docs/support.md).
+> **Status:** stable (1.0.1). Breaking API changes wait for a new major version. Tested on Windows (MSVC) and Linux (GCC, Clang); see [Supported Versions](docs/support.md).
 
 ## Overview
 
