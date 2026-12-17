@@ -286,7 +286,7 @@ The library is static and links the database client libraries privately, so the 
 |---------|----------|-----------------------------|
 | `local` | Windows | `x64-windows-static [sqlite]`, `[sqlite,mssql]`, `[sqlite,mysql,postgresql]`, `[core]`; `x64-windows [sqlite]`, `[sqlite,mssql]`, `[sqlite,mysql,postgresql]` |
 | `local` | WSL | `x64-linux [sqlite]`, `[sqlite,mysql,postgresql]`; `x64-linux [mssql]` must be refused by vcpkg before any build |
-| `tag` | Windows | `x64-windows-static [sqlite]`, `x64-windows [sqlite]` |
+| `tag` | Windows | `x64-windows-static [sqlite,mysql,postgresql]`, `x64-windows [sqlite,mysql,postgresql]` |
 | `tag` | WSL | `x64-linux [sqlite]` |
 
 Each row starts from empty directories (install root, buildtrees, packages, and for `tag` the downloads directory) and uses `--binarysource=clear`, so nothing comes from an earlier run or the binary cache. On Windows both vcpkg and the consumer use the newest Visual Studio 2022 instance (`VCPKG_VISUAL_STUDIO_PATH`, `CMAKE_GENERATOR_INSTANCE`): left alone, vcpkg uses the newest Visual Studio of any version, and a VS 2022 consumer cannot link a library built with a newer STL. A row passes only if:

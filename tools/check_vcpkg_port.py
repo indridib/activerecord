@@ -351,7 +351,8 @@ def main():
             rows = [("x64-linux", "sqlite"), ("x64-linux", "sqlite,mysql,postgresql")]
     else:
         overlay = tag_overlay(work)
-        rows = [("x64-windows-static", "sqlite"), ("x64-windows", "sqlite")] if WINDOWS else [("x64-linux", "sqlite")]
+        rows = ([("x64-windows-static", "sqlite,mysql,postgresql"), ("x64-windows", "sqlite,mysql,postgresql")]
+                if WINDOWS else [("x64-linux", "sqlite")])
     for triplet, features in rows:
         run_row(work, overlay, variant, triplet, features)
     if variant == "local" and not WINDOWS:
