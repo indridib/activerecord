@@ -46,6 +46,7 @@ add_executable(unit_tests
   unit/validation_test.cpp
   unit/schema_test.cpp
   unit/parse_number_test.cpp
+  unit/query_chaining_test.cpp
   unit/ddl_test.cpp
   unit/relations_test.cpp
   unit/callbacks_test.cpp

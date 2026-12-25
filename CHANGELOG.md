@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A range-for loop over a chained temporary query, such as `for (const User& user : ar::query<User>().where("active = ?", true))` as shown in [Lazy Iteration](docs/query_api.md#lazy-iteration), used a destroyed query. Each chained call returned a reference into the temporary, which was destroyed before the loop started; compilers without C++23's lifetime extension for range-for (P2718), including GCC 14 and Clang 18, ran the loop on a dangling query (AddressSanitizer: stack-use-after-scope). A view pipeline stored from a chained temporary did the same. Chaining on a temporary query now returns the query by value, so it lives as long as the loop or view.
+
+### Changed
+
+- The chaining methods of `query<T>` (`where`, `where_not`, `where_in`, `select`, `distinct`, `joins`, `order`, `group`, `having`, `limit`, `offset`) are now member templates. On a named query they still return a reference to it; on a temporary they return the query by value. Source changes this can need:
+  - Taking a method's address, as in `auto p = &ar::query<User>::order;`, no longer compiles.
+  - `auto& q = ar::query<User>().order("id");` no longer compiles: the result is now a value (before, `q` dangled). Use `auto q = ...`.
+  - `std::move(q).where(...)` now moves the query out of `q`.
+
 ## 1.0.1, 2026-12-16
 
 ### Fixed

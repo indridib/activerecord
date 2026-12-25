@@ -20,6 +20,8 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <type_traits>
+#include <utility>
 
 namespace ar {
 
@@ -237,6 +239,22 @@ class sql_builder {
 	mutable attribute_vector data_{}; // mutable for lazy initialization in const methods
 };
 
+
+namespace detail {
+
+// A named query chains by reference; a temporary chains by value, so it can be used directly in a
+// range-for or a stored view without dangling.
+template <class Self, class Query> using chained = std::conditional_t<std::is_lvalue_reference_v<Self>, Query&, Query>;
+
+template <class Self, class Query> chained<Self, Query> chain_result(Query& query) {
+	if constexpr (std::is_lvalue_reference_v<Self>) {
+		return query;
+	} else {
+		return std::move(query);
+	}
+}
+
+} // namespace detail
 
 template <class T> class query : public sql_builder {
   public:
@@ -465,45 +483,78 @@ template <class T> class query : public sql_builder {
 		return *result;
 	}
 
-	query& order(std::string_view order) {
-		add_order(order);
-		return *this;
+	// The chaining methods below return query& on a named query and a query by value on a temporary
+	// (see detail::chained). A derived class chains through this base query.
+
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto order(this Self&& self, std::string_view order) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_order(order);
+		return detail::chain_result<Self>(q);
 	}
-	query& group(std::string_view group) {
-		add_group(group);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto group(this Self&& self, std::string_view group) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_group(group);
+		return detail::chain_result<Self>(q);
 	}
-	query& having(std::string_view having) {
-		add_having(having);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto having(this Self&& self, std::string_view having) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_having(having);
+		return detail::chain_result<Self>(q);
 	}
-	query& select(std::string_view select) {
-		add_select(select);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto select(this Self&& self, std::string_view select) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_select(select);
+		return detail::chain_result<Self>(q);
 	}
-	query& joins(std::string_view joins) {
-		add_joins(joins);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto joins(this Self&& self, std::string_view joins) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_joins(joins);
+		return detail::chain_result<Self>(q);
 	}
 
-	query& where(std::string_view str_where, const attribute& values) {
-		add_where(str_where, { values });
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto where(this Self&& self, std::string_view str_where, const attribute& values) -> detail::chained<Self, query> {
+		query& q = self;
+		q.add_where(str_where, { values });
+		return detail::chain_result<Self>(q);
 	}
-	query& where(std::string_view str_where, const attribute_vector& values = {}) {
-		add_where(str_where, values);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto where(this Self&& self, std::string_view str_where, const attribute_vector& values = {})
+		-> detail::chained<Self, query> {
+		query& q = self;
+		q.add_where(str_where, values);
+		return detail::chain_result<Self>(q);
 	}
 
-	query& where_not(std::string_view str_where, const attribute_vector& values = {}) {
-		add_where(std::format("NOT ({})", str_where), values);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto where_not(this Self&& self, std::string_view str_where, const attribute_vector& values = {})
+		-> detail::chained<Self, query> {
+		query& q = self;
+		q.add_where(std::format("NOT ({})", str_where), values);
+		return detail::chain_result<Self>(q);
 	}
 
-	query& where_in(std::string_view column, const attribute_vector& values) {
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto where_in(this Self&& self, std::string_view column, const attribute_vector& values)
+		-> detail::chained<Self, query> {
+		query& q = self;
 		if (values.empty()) {
-			add_where("1 = 0", {});
-			return *this;
+			q.add_where("1 = 0", {});
+			return detail::chain_result<Self>(q);
 		}
 
 		std::string placeholders;
@@ -515,24 +566,33 @@ template <class T> class query : public sql_builder {
 			placeholders += "?";
 		}
 
-		add_where(std::format("{} IN ({})", column, placeholders), values);
-		return *this;
+		q.add_where(std::format("{} IN ({})", column, placeholders), values);
+		return detail::chain_result<Self>(q);
 	}
 
-	query& distinct() {
-		if (!starts_with_ci(select_, "distinct ")) {
-			add_select(std::format("DISTINCT {}", select_));
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto distinct(this Self&& self) -> detail::chained<Self, query> {
+		query& q = self;
+		if (!starts_with_ci(q.select_, "distinct ")) {
+			q.add_select(std::format("DISTINCT {}", q.select_));
 		}
-		return *this;
+		return detail::chain_result<Self>(q);
 	}
 
-	query& limit(std::int64_t limit) {
-		set_limit(limit);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto limit(this Self&& self, std::int64_t limit) -> detail::chained<Self, query> {
+		query& q = self;
+		q.set_limit(limit);
+		return detail::chain_result<Self>(q);
 	}
-	query& offset(std::int64_t offset) {
-		set_offset(offset);
-		return *this;
+	template <class Self>
+		requires(!std::is_const_v<std::remove_reference_t<Self>>)
+	auto offset(this Self&& self, std::int64_t offset) -> detail::chained<Self, query> {
+		query& q = self;
+		q.set_offset(offset);
+		return detail::chain_result<Self>(q);
 	}
 
   private:
