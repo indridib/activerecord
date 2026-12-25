@@ -21,7 +21,8 @@ This file holds durable working agreements: preferences, conventions, contracts,
 - We don't like warnings in our compiled code
 
 ### Forward-Looking
-- Always use the latest stable C++ standards (currently C++23)
+- Move to a newer C++ standard whenever its features bring real benefits; don't let backward compatibility hold us back.
+- Require the standard the library actually uses (currently C++23), not an older one for compatibility.
 - Prepare for upcoming features (C++26 reflection)
 - Don't be stuck in the past
 
