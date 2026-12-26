@@ -11,7 +11,7 @@ ActiveRecord for C++ requires **C++23**. "Supported" means tested: every combina
 
 - The server versions are the ones the release checks ran against, read from the servers themselves. On Windows the MySQL and PostgreSQL tests run against the same servers as on Ubuntu, in WSL.
 - SQL Server on Linux (unixODBC) is compiled and analyzed by clang-tidy, but its tests are not run. unixODBC must use a 2-byte `SQLWCHAR` (its default); a build with `SQL_WCHART_CONVERT` does not compile.
-- The SQLite, MySQL and PostgreSQL client libraries come from the bundled vcpkg revision, the commit of the repository's `vcpkg` submodule. The [overlay port](../README.md#installing-with-vcpkg) does not choose your vcpkg baseline: with it, your own vcpkg revision supplies them.
+- The SQLite, MySQL and PostgreSQL client libraries come from the bundled vcpkg revision, the commit of the repository's `vcpkg` submodule. When you [install with vcpkg](../README.md#installing-with-vcpkg), your own vcpkg revision supplies them instead.
 - Other platforms and compilers, including MinGW, are not supported. See [Compilers](compilers.md) for building with each compiler.
 
 ## Thread Safety

@@ -79,26 +79,25 @@ SQLite3 installs via the `vcpkg.json` manifest; GoogleTest is downloaded by CMak
 
 ## Installing with vcpkg
 
-To use the library in your own project, install it with vcpkg through the overlay port in [ports/activerecord](ports/activerecord). The port is not in the official vcpkg registry yet. Take `ports/` from the `main` branch: soon after each release it names that release, while the port inside a release tag names the release before it.
+The library is in the official [vcpkg](https://vcpkg.io/) registry as `indridib-activerecord`. The port was added on 2026-12-26, so update an older vcpkg clone first (`git pull`).
 
 ```bash
-git clone https://github.com/indridib/activerecord.git    # only ports/ is used
-
 # Windows (MSVC)
-vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports --triplet x64-windows-static
+vcpkg install "indridib-activerecord[mysql]" --triplet x64-windows-static
 # Linux
-vcpkg install "activerecord[mysql]" --overlay-ports=activerecord/ports
+vcpkg install "indridib-activerecord[mysql]"
 ```
 
-On Windows the `mysql` feature needs a port that names 1.0.1 or later.
-
-In manifest mode, add `activerecord` to your `vcpkg.json` (for example `{ "name": "activerecord", "features": ["mysql"] }`) and list the port directory in `vcpkg-configuration.json`:
+In manifest mode, add it to your `vcpkg.json`. The baseline must be this commit or a later one:
 
 ```json
-{ "overlay-ports": [ "../activerecord/ports" ] }
+{
+  "dependencies": [ { "name": "indridib-activerecord", "features": ["mysql"] } ],
+  "builtin-baseline": "4603845736a3fd2902f6e724c0c1793ce48429b7"
+}
 ```
 
-Then in CMake:
+Then in CMake, where the package is called `activerecord`:
 
 ```cmake
 find_package(activerecord CONFIG REQUIRED)
@@ -107,7 +106,7 @@ target_link_libraries(app PRIVATE activerecord::activerecord)
 
 | Feature | Adapter | Platforms |
 |---------|---------|-----------|
-| `sqlite` (default) | SQLite | Windows, Linux |
+| (always included) | SQLite | Windows, Linux |
 | `mysql` | MySQL (`libmysql`) | Windows, Linux |
 | `postgresql` | PostgreSQL (`libpq`) | Windows, Linux |
 | `mssql` | MS-SQL Server (system ODBC) | Windows |
@@ -279,7 +278,7 @@ Following Active Record conventions:
 
 - **Migrations:** versioned schema changes and `ALTER TABLE` on top of the table creation in 0.10.0.
 
-- **Package managers:** after the vcpkg overlay port, the official vcpkg registry after 1.0. Conan support may follow later.
+- **Package managers:** Conan support may follow the vcpkg port.
 
 - **Indexed storage:** migrate internal storage from `std::map<string, attribute>` to `std::vector<attribute>` with a shared column index, reducing per-instance memory and enabling bitset-based dirty tracking.
 
