@@ -167,7 +167,7 @@ mssql://sa:password@localhost:1433/mydb
 ### Notes
 
 - Uses ODBC.
-- Pagination uses `OFFSET ... ROWS FETCH NEXT ... ROWS ONLY` syntax (requires ORDER BY).
+- Pagination uses `OFFSET ... ROWS FETCH NEXT ... ROWS ONLY` syntax (requires ORDER BY). A query with a limit or offset and no `order()` gets `ORDER BY (SELECT 0)`, or `ORDER BY 1` with `distinct()`. `last()` without `order()` sorts by the primary key, which SQL Server rejects with `distinct()` unless the key is selected: add an `order()` on a selected column. Code that calls the adapter's `limit()` directly must add its own `ORDER BY` first.
 - **Unicode:** string values are sent and read as UTF-16, converted from and to the library's UTF-8. A string parameter that is not valid UTF-8 throws `ar::ex::activerecord` before the statement runs. Reading never fails on stored text: a lone UTF-16 surrogate reads as U+FFFD.
 - Tables created by the library use `NVARCHAR(n)` and `NVARCHAR(MAX)`; `n` counts UTF-16 units, so an emoji takes two. The column gets the database's collation. `LEN` and `SUBSTRING` count a character outside the Basic Multilingual Plane (such as an emoji) as one only under a supplementary-character-aware collation (`_SC`, or a version 140 collation), otherwise as two.
 - An indexed or unique string column holds at most 850 UTF-16 units (a 1700-byte index key), and a `text` column cannot be indexed; `create_table` checks both before any SQL is sent.

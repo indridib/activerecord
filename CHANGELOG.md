@@ -10,6 +10,7 @@
 - An `ar::transaction` whose transaction had already ended could roll back a newer transaction on the same connection.
 - SQL Server: a connection destroyed with an open transaction kept its locks, so other connections waited. It now attempts a rollback first.
 - SQLite: an error in the middle of a result looked like its end, so callers got only part of the rows. `fetch()` now throws. Calling `fetch()` again after the end no longer runs the statement again, which repeated an INSERT.
+- SQL Server: a query with a limit or offset (also `first()`) and no `order()` failed if the words `ORDER BY` appeared elsewhere in it, as in `select("id, ROW_NUMBER() OVER (ORDER BY id) AS n")`, or if it used `distinct()`.
 - The documentation advised reloading a record after its insert was rolled back. Discard it instead; see [Callbacks](docs/models.md#callbacks).
 
 ### Changed
@@ -19,6 +20,7 @@
   - `auto& q = ar::query<User>().order("id");` no longer compiles: the result is now a value (before, `q` dangled). Use `auto q = ...`.
   - `std::move(q).where(...)` now moves the query out of `q`.
 - Code that relied on the transaction behavior fixed above now gets `ar::ex::activerecord`: a second begin (on MySQL also as a way to commit the first transaction), a commit after a detected server rollback, a PostgreSQL `commit()` with no open transaction, and a SQLite result cut short by an error.
+- `mssql_adapter::limit()` no longer adds a missing `ORDER BY`; `query<T>` and `sql_builder` do. Code that calls it directly must write its own. On SQL Server an `ORDER BY` written into `where()`, `having()` or `group()` text no longer counts as the query's order when there is a limit or offset: use `order()`.
 - `ar::connection` and the built-in adapter classes changed size, so programs must be recompiled.
 
 ## 1.0.1, 2026-12-16

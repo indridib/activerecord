@@ -251,22 +251,6 @@ bool is_insert(std::string_view sql) {
 	}
 	return true;
 }
-
-bool contains_order_by(std::string_view sql) {
-	for (std::size_t i{ 0 }; i + 8 <= sql.size(); ++i) {
-		if (std::tolower(static_cast<unsigned char>(sql[i])) == 'o' &&
-			std::tolower(static_cast<unsigned char>(sql[i + 1])) == 'r' &&
-			std::tolower(static_cast<unsigned char>(sql[i + 2])) == 'd' &&
-			std::tolower(static_cast<unsigned char>(sql[i + 3])) == 'e' &&
-			std::tolower(static_cast<unsigned char>(sql[i + 4])) == 'r' &&
-			std::isspace(static_cast<unsigned char>(sql[i + 5])) != 0 &&
-			std::tolower(static_cast<unsigned char>(sql[i + 6])) == 'b' &&
-			std::tolower(static_cast<unsigned char>(sql[i + 7])) == 'y') {
-			return true;
-		}
-	}
-	return false;
-}
 } // namespace
 
 // ============================================================================
@@ -618,13 +602,13 @@ std::unique_ptr<statement> mssql_adapter::query(const std::string& sql, const at
 	return stmt;
 }
 
+// OFFSET ... FETCH needs an ORDER BY. With DISTINCT it must name a selected column, and any of them can be sorted.
+std::string_view mssql_adapter::limit_order(bool distinct) const noexcept {
+	return distinct ? "1" : "(SELECT 0)";
+}
+
 void mssql_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t limit) const {
-	// SQL Server 2012+ uses OFFSET ... ROWS FETCH NEXT ... ROWS ONLY
-	// This requires an ORDER BY clause
 	if (offset >= 0 || limit >= 0) {
-		if (!contains_order_by(sql)) {
-			sql += " ORDER BY (SELECT 0)";
-		}
 		if (offset >= 0) {
 			sql += " OFFSET " + std::to_string(offset) + " ROWS";
 		} else {

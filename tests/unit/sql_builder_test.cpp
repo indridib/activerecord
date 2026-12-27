@@ -51,6 +51,12 @@ class delete_sql_builder_for_test : public sql_builder {
 	std::string build_delete_public() const { return build_delete(); }
 };
 
+// Needs an ORDER BY for a limit, like SQL Server
+class ordered_limit_connection : public mock_connection {
+  public:
+	std::string_view limit_order(bool distinct) const noexcept override { return distinct ? "1" : "(SELECT 0)"; }
+};
+
 // Quotes like SQL Server, to show the builder uses the connection's escape()
 class bracket_connection : public mock_connection {
   public:
@@ -205,6 +211,21 @@ TEST(SqlBuilderTest, SelectWithLimitAndOffset) {
 
 	EXPECT_NE(std::string::npos, sql.find("LIMIT 10"));
 	EXPECT_NE(std::string::npos, sql.find("OFFSET 20"));
+}
+
+TEST(SqlBuilderTest, LimitOrderOnlyWithLimitAndNoOrder) {
+	auto conn = std::make_shared<ordered_limit_connection>();
+	sql_builder builder(conn, "users");
+	EXPECT_EQ("SELECT * FROM `users`", builder.to_string());
+
+	builder.set_limit(5);
+	EXPECT_EQ("SELECT * FROM `users` ORDER BY (SELECT 0) LIMIT 5", builder.to_string());
+
+	builder.add_select("DISTINCT name");
+	EXPECT_EQ("SELECT DISTINCT name FROM `users` ORDER BY 1 LIMIT 5", builder.to_string());
+
+	builder.add_order("name");
+	EXPECT_EQ("SELECT DISTINCT name FROM `users` ORDER BY name LIMIT 5", builder.to_string());
 }
 
 TEST(SqlBuilderTest, LimitAndOffsetAboveInt32) {

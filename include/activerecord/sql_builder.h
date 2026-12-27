@@ -99,6 +99,22 @@ class sql_builder {
 	void remove() noexcept { operation_ = sql_delete; }
 
   protected:
+	static bool starts_with_ci(std::string_view value, std::string_view prefix) {
+		if (prefix.size() > value.size()) {
+			return false;
+		}
+		for (std::size_t i = 0; i < prefix.size(); ++i) {
+			const auto lhs{ static_cast<unsigned char>(value[i]) };
+			const auto rhs{ static_cast<unsigned char>(prefix[i]) };
+			if (std::tolower(lhs) != std::tolower(rhs)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	bool is_distinct() const { return starts_with_ci(select_, "distinct "); }
+
 	std::string build_select() const {
 		std::string sql{ std::format("SELECT {} FROM {}", select_, table_) };
 
@@ -118,11 +134,16 @@ class sql_builder {
 			sql += std::format(" HAVING {}", having_);
 		}
 
-		if (!order_.empty()) {
-			sql += std::format(" ORDER BY {}", order_);
+		const bool limited{ offset_ >= 0 || limit_ >= 0 };
+		std::string_view order{ order_ };
+		if (order.empty() && limited) {
+			order = connection_->limit_order(is_distinct());
+		}
+		if (!order.empty()) {
+			sql += std::format(" ORDER BY {}", order);
 		}
 
-		if ((offset_ >= 0) || (limit_ >= 0)) {
+		if (limited) {
 			connection_->limit(sql, offset_, limit_);
 		}
 
@@ -574,7 +595,7 @@ template <class T> class query : public sql_builder {
 		requires(!std::is_const_v<std::remove_reference_t<Self>>)
 	auto distinct(this Self&& self) -> detail::chained<Self, query> {
 		query& q = self;
-		if (!starts_with_ci(q.select_, "distinct ")) {
+		if (!q.is_distinct()) {
 			q.add_select(std::format("DISTINCT {}", q.select_));
 		}
 		return detail::chain_result<Self>(q);
@@ -644,20 +665,6 @@ template <class T> class query : public sql_builder {
 		for (std::size_t i = 0; i < suffix.size(); ++i) {
 			const auto lhs{ static_cast<unsigned char>(value[offset + i]) };
 			const auto rhs{ static_cast<unsigned char>(suffix[i]) };
-			if (std::tolower(lhs) != std::tolower(rhs)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	static bool starts_with_ci(std::string_view value, std::string_view prefix) {
-		if (prefix.size() > value.size()) {
-			return false;
-		}
-		for (std::size_t i = 0; i < prefix.size(); ++i) {
-			const auto lhs{ static_cast<unsigned char>(value[i]) };
-			const auto rhs{ static_cast<unsigned char>(prefix[i]) };
 			if (std::tolower(lhs) != std::tolower(rhs)) {
 				return false;
 			}

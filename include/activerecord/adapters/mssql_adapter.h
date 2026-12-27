@@ -69,6 +69,7 @@ class mssql_adapter : public connection {
 	~mssql_adapter() override;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
+	std::string_view limit_order(bool distinct) const noexcept override;
 	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;
 	std::size_t insert_id() const override;
 	void begin_transaction() override;

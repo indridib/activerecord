@@ -128,6 +128,41 @@ TEST_P(DatabaseAdapterTest, QueryWithLimit) {
 	EXPECT_EQ(5, users.size());
 }
 
+// SQL Server accepts a limit only after an ORDER BY of the query itself
+TEST_P(DatabaseAdapterTest, LimitWithOrderByElsewhereInTheQuery) {
+	for (int i = 0; i < 4; ++i) {
+		User u;
+		u.set("name", i == 0 ? "order by" : "User");
+		u.set("age", 20 + i);
+		u.save();
+	}
+
+	const std::string numbered{ "name, ROW_NUMBER() OVER (ORDER BY id) AS row_num" };
+	EXPECT_EQ(2U, query<User>().select(numbered).limit(2).all().size());
+	EXPECT_EQ(1U, query<User>().select(numbered).offset(3).limit(2).all().size());
+	EXPECT_TRUE(query<User>().select(numbered).first().has_value());
+	EXPECT_EQ(2U, query<User>().where("name <> 'order by'").limit(2).all().size());
+
+	const auto ordered{ query<User>().select(numbered + ", age").order("age DESC").limit(2).all() };
+	ASSERT_EQ(2U, ordered.size());
+	EXPECT_EQ(23, ordered[0]["age"].as_integer());
+	EXPECT_EQ(22, ordered[1]["age"].as_integer());
+}
+
+TEST_P(DatabaseAdapterTest, DistinctWithLimitAndNoOrder) {
+	for (int i = 0; i < 6; ++i) {
+		User u;
+		u.set("name", "User" + std::to_string(i));
+		u.set("age", 20 + i / 2);
+		u.save();
+	}
+
+	EXPECT_EQ(2U, query<User>().select("age").distinct().limit(2).all().size());
+	EXPECT_EQ(1U, query<User>().select("age").distinct().offset(2).limit(2).all().size());
+	EXPECT_EQ(1U, query<User>().select("age").distinct().offset(2).all().size());
+	EXPECT_TRUE(query<User>().distinct().first().has_value());
+}
+
 TEST_P(DatabaseAdapterTest, QueryCount) {
 	for (int i = 0; i < 7; ++i) {
 		User u;

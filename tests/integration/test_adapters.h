@@ -95,7 +95,8 @@ inline std::shared_ptr<connection> create_connection(AdapterType type) {
 #endif
 #ifdef AR_POSTGRES
 	case AdapterType::PostgreSQL:
-		return std::make_shared<postgres_adapter>("localhost", "test", "test", "test_db", 5432);
+		// "localhost" tries IPv6 first, which costs 2 seconds per connection from Windows to WSL
+		return std::make_shared<postgres_adapter>("127.0.0.1", "test", "test", "test_db", 5432);
 #endif
 #ifdef AR_MSSQL
 	case AdapterType::MSSQL:
@@ -136,7 +137,7 @@ inline std::shared_ptr<connection> make_counting(AdapterType type, const std::ve
 #endif
 #ifdef AR_POSTGRES
 	case AdapterType::PostgreSQL: {
-		auto conn{ std::make_shared<counting<postgres_adapter>>("localhost", "test", "test", "test_db", 5432) };
+		auto conn{ std::make_shared<counting<postgres_adapter>>("127.0.0.1", "test", "test", "test_db", 5432) };
 		statements = &conn->statements;
 		return conn;
 	}

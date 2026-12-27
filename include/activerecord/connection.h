@@ -235,9 +235,15 @@ class connection {
 
 
 	/**
+	 * The ORDER BY expression a SELECT with a limit or offset gets when it has no order of its own.
+	 * Empty (the default) if this database needs none.
+	 */
+	virtual std::string_view limit_order(bool /*distinct*/) const noexcept { return {}; }
+
+	/**
 	 * Adds a limit clause to the SQL query.
 	 *
-	 * @param sql - a SQL statement to execute
+	 * @param sql - a SQL statement to execute; on SQL Server it must end with its ORDER BY
 	 * @param offset - row offset to start at.
 	 * @param limit - maximum number of rows to return.
 	 * @return on return sql will contain a SQL query that will limit results to specified parameters
