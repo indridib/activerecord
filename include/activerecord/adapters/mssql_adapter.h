@@ -27,7 +27,7 @@ namespace ar {
  */
 class mssql_statement : public statement {
   public:
-	explicit mssql_statement(SQLHDBC dbc);
+	explicit mssql_statement(SQLHDBC dbc, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~mssql_statement() override;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
@@ -40,9 +40,11 @@ class mssql_statement : public statement {
 	std::size_t read_insert_id();
 
   private:
+	void check(short ret, const std::string& context);								 // SQLRETURN; throws on an error
 	static attribute field_as_attribute(SQLHSTMT stmt, unsigned short column_index); // SQLUSMALLINT
 
-	SQLHDBC dbc_{ nullptr };		  // Non-owning pointer to database connection
+	SQLHDBC dbc_{ nullptr }; // Non-owning pointer to database connection
+	std::shared_ptr<detail::transaction_status> status_{};
 	SQLHSTMT stmt_{ nullptr };		  // Owned statement handle (freed in destructor)
 	unsigned short num_columns_{ 0 }; // Number of columns in result
 	bool has_data_{ false };		  // Whether we have result data
@@ -84,10 +86,12 @@ class mssql_adapter : public connection {
 
   private:
 	void connect(const std::string& connection_string);
+	void end_transaction(short completion); // SQLSMALLINT
 
 	SQLHENV env_{ nullptr };		  // ODBC environment handle
 	SQLHDBC dbc_{ nullptr };		  // ODBC connection handle
 	std::size_t last_insert_id_{ 0 }; // Identity of the row inserted by the last INSERT via query()
+	std::shared_ptr<detail::transaction_status> status_{ std::make_shared<detail::transaction_status>() };
 };
 
 } // namespace ar

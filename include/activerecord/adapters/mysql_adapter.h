@@ -26,7 +26,7 @@ namespace ar {
  */
 class mysql_statement : public statement {
   public:
-	explicit mysql_statement(MYSQL* db);
+	explicit mysql_statement(MYSQL* db, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~mysql_statement() override;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
@@ -45,7 +45,8 @@ class mysql_statement : public statement {
 		std::unique_ptr<mysql_null_flag> is_null{ std::make_unique<mysql_null_flag>(false) };
 	};
 
-	MYSQL* db_{ nullptr };				   // Non-owning pointer to database connection
+	MYSQL* db_{ nullptr }; // Non-owning pointer to database connection
+	std::shared_ptr<detail::transaction_status> status_{};
 	MYSQL_STMT* stmt_{ nullptr };		   // Owned prepared statement (closed in destructor)
 	MYSQL_RES* metadata_{ nullptr };	   // Result metadata
 	std::vector<MYSQL_BIND> result_binds_; // Result bindings; no {}: MYSQL_BIND is incomplete here
@@ -88,6 +89,7 @@ class mysql_adapter : public connection {
 
   private:
 	MYSQL* db_{ nullptr }; // Owned database handle (closed in destructor)
+	std::shared_ptr<detail::transaction_status> status_{ std::make_shared<detail::transaction_status>() };
 };
 
 } // namespace ar

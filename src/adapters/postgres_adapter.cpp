@@ -20,6 +20,7 @@
 #include <libpq-fe.h>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 namespace ar {
 
@@ -400,11 +401,27 @@ std::size_t postgres_adapter::insert_id() const {
 }
 
 void postgres_adapter::begin_transaction() {
+	const PGTransactionStatusType state{ PQtransactionStatus(db_) };
+	if (state != PQTRANS_IDLE && state != PQTRANS_UNKNOWN) { // unknown: a lost connection, let BEGIN report it
+		detail::throw_transaction_open();
+	}
 	query("BEGIN");
+	count_transaction();
 }
 
 void postgres_adapter::commit() {
-	query("COMMIT");
+	// The server only warns here, which would make a second commit() after a failed one look like a success
+	if (PQtransactionStatus(db_) == PQTRANS_IDLE) {
+		throw ex::activerecord("PostgreSQL commit: no transaction is open");
+	}
+	const pg_result_guard result{ PQexec(db_, "COMMIT") };
+	if (result.get() == nullptr || PQresultStatus(result.get()) != PGRES_COMMAND_OK) {
+		throw ex::activerecord("PostgreSQL commit error: {}", PQerrorMessage(db_));
+	}
+	if (std::string_view{ PQcmdStatus(result.get()) } == "ROLLBACK") {
+		throw ex::activerecord(
+			"PostgreSQL commit: an earlier statement failed, so the server rolled back the transaction");
+	}
 }
 
 void postgres_adapter::rollback() {

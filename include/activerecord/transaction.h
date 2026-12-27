@@ -12,6 +12,7 @@
 
 #include <activerecord/config.h>
 #include <activerecord/connection.h>
+#include <cstdint>
 
 namespace ar {
 
@@ -28,6 +29,9 @@ namespace ar {
  *       model.save();
  *       tx.commit();  // Explicitly commit
  *   } // Auto-rollback if commit() wasn't called
+ *
+ * If a newer transaction has begun on the connection (the database or other code ended this one),
+ * the guard leaves the newer one alone: commit() and rollback() throw, the destructor does nothing.
  */
 class transaction {
   public:
@@ -39,7 +43,7 @@ class transaction {
 		if (!connection_) {
 			throw ex::activerecord("No database connection configured");
 		}
-		connection_->begin_transaction();
+		begin();
 	}
 
 	/**
@@ -51,7 +55,7 @@ class transaction {
 		if (!connection_) {
 			throw ex::activerecord("Connection cannot be null");
 		}
-		connection_->begin_transaction();
+		begin();
 	}
 
 	/**
@@ -59,7 +63,7 @@ class transaction {
 	 * Exceptions during rollback are suppressed to prevent double-throws.
 	 */
 	~transaction() noexcept {
-		if (!committed_ && connection_) {
+		if (!committed_ && connection_ && !superseded()) {
 			try {
 				connection_->rollback();
 			} catch (...) { // NOLINT(bugprone-empty-catch) -- suppress exceptions in destructor
@@ -80,6 +84,7 @@ class transaction {
 	 */
 	void commit() {
 		if (!committed_ && connection_) {
+			require_current();
 			connection_->commit();
 			committed_ = true;
 		}
@@ -91,13 +96,28 @@ class transaction {
 	 */
 	void rollback() {
 		if (!committed_ && connection_) {
+			require_current();
 			connection_->rollback();
 			committed_ = true; // Prevent double-rollback in destructor
 		}
 	}
 
   private:
+	void begin() {
+		connection_->begin_transaction();
+		id_ = connection_->transaction_id_;
+	}
+
+	bool superseded() const noexcept { return connection_->transaction_id_ != id_; }
+
+	void require_current() const {
+		if (superseded()) {
+			throw ex::activerecord("This transaction has already ended, and a newer one has begun on its connection");
+		}
+	}
+
 	config::connection_ptr connection_{};
+	std::uint64_t id_{ 0 };
 	bool committed_{ false };
 };
 

@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace ar {
 
@@ -55,7 +56,16 @@ std::string normalize_mysql_datetime(std::string value) {
 // mysql_statement implementation
 // ============================================================================
 
-mysql_statement::mysql_statement(MYSQL* db) : statement(), db_(db) {}
+// ER_LOCK_DEADLOCK: the server has rolled back the whole transaction
+static constexpr unsigned int deadlock_error{ 1213 };
+
+// The flag is updated by successful commands only, so it is still set right after a deadlock
+static bool transaction_open(const MYSQL* db) {
+	return (db->server_status & SERVER_STATUS_IN_TRANS) != 0;
+}
+
+mysql_statement::mysql_statement(MYSQL* db, std::shared_ptr<detail::transaction_status> status)
+	: statement(), db_(db), status_(std::move(status)) {}
 
 mysql_statement::~mysql_statement() {
 	if (metadata_ != nullptr) {
@@ -69,15 +79,23 @@ mysql_statement::~mysql_statement() {
 }
 
 void mysql_statement::execute(const std::string& command, const attribute_vector& values) {
+	detail::require_usable(status_);
+	const bool in_transaction{ transaction_open(db_) };
+	const auto fail{ [&](std::string_view context) {
+		const std::string error{ std::string{ context } + mysql_stmt_error(stmt_) };
+		if (in_transaction && mysql_stmt_errno(stmt_) == deadlock_error && status_ != nullptr) {
+			*status_ = detail::transaction_status::rolled_back;
+		}
+		throw ex::activerecord(error);
+	} };
+
 	stmt_ = mysql_stmt_init(db_);
 	if (stmt_ == nullptr) {
 		throw ex::activerecord("MySQL: Failed to initialize statement");
 	}
 
 	if (mysql_stmt_prepare(stmt_, command.c_str(), static_cast<unsigned long>(command.length())) != 0) {
-		std::string error{ "MySQL prepare error: " };
-		error += mysql_stmt_error(stmt_);
-		throw ex::activerecord(error);
+		fail("MySQL prepare error: ");
 	}
 
 	if (!values.empty()) {
@@ -161,15 +179,11 @@ void mysql_statement::execute(const std::string& command, const attribute_vector
 
 		// Execute while bound parameter storage is still alive.
 		if (mysql_stmt_execute(stmt_) != 0) {
-			std::string error{ "MySQL execute error: " };
-			error += mysql_stmt_error(stmt_);
-			throw ex::activerecord(error);
+			fail("MySQL execute error: ");
 		}
 	} else {
 		if (mysql_stmt_execute(stmt_) != 0) {
-			std::string error{ "MySQL execute error: " };
-			error += mysql_stmt_error(stmt_);
-			throw ex::activerecord(error);
+			fail("MySQL execute error: ");
 		}
 	}
 
@@ -192,9 +206,7 @@ void mysql_statement::execute(const std::string& command, const attribute_vector
 		std::memset(result_binds_.data(), 0, sizeof(MYSQL_BIND) * num_fields_);
 
 		if (mysql_stmt_store_result(stmt_) != 0) {
-			std::string error{ "MySQL store result error: " };
-			error += mysql_stmt_error(stmt_);
-			throw ex::activerecord(error);
+			fail("MySQL store result error: ");
 		}
 
 		MYSQL_FIELD* fields = mysql_fetch_fields(metadata_);
@@ -362,7 +374,7 @@ mysql_adapter::~mysql_adapter() {
 }
 
 std::unique_ptr<statement> mysql_adapter::query(const std::string& sql, const attribute_vector& values) {
-	auto stmt{ std::make_unique<mysql_statement>(db_) };
+	auto stmt{ std::make_unique<mysql_statement>(db_, status_) };
 	stmt->execute(sql, values);
 	return stmt;
 }
@@ -393,15 +405,22 @@ static void run_text_query(MYSQL* db, std::string_view sql) {
 }
 
 void mysql_adapter::begin_transaction() {
+	detail::require_usable(status_);
+	if (transaction_open(db_)) {
+		detail::throw_transaction_open();
+	}
 	run_text_query(db_, "START TRANSACTION");
+	count_transaction();
 }
 
 void mysql_adapter::commit() {
+	detail::require_usable(status_);
 	run_text_query(db_, "COMMIT");
 }
 
 void mysql_adapter::rollback() {
 	run_text_query(db_, "ROLLBACK");
+	*status_ = detail::transaction_status::usable;
 }
 
 std::string mysql_adapter::escape(std::string_view str) const {

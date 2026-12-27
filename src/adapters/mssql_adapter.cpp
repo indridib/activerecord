@@ -21,12 +21,14 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <memory>
 #include <sql.h>
 #include <sqlext.h>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 namespace ar {
 
@@ -142,6 +144,26 @@ std::string sql_state(SQLSMALLINT handle_type, SQLHANDLE handle) {
 	return reinterpret_cast<const char*>(state.data());
 }
 
+// Error 1205: the server chose this connection as the deadlock victim and rolled back its transaction
+bool is_deadlock_victim(SQLHSTMT stmt) {
+	constexpr SQLINTEGER deadlock_error{ 1205 };
+	std::array<SQLCHAR, 6> state{};
+	SQLINTEGER native_error{ 0 };
+	SQLSMALLINT text_length{ 0 };
+	for (SQLSMALLINT record{ 1 }; SQL_SUCCEEDED(
+			 SQLGetDiagRec(SQL_HANDLE_STMT, stmt, record, state.data(), &native_error, nullptr, 0, &text_length));
+		 ++record) {
+		if (native_error == deadlock_error) {
+			return true;
+		}
+	}
+	return false;
+}
+
+SQLRETURN read_autocommit(SQLHDBC dbc, SQLUINTEGER& mode) {
+	return SQLGetConnectAttr(dbc, SQL_ATTR_AUTOCOMMIT, &mode, SQL_IS_UINTEGER, nullptr);
+}
+
 // The driver's datetimeoffset type (msodbcsql.h, which unixODBC builds do not have)
 constexpr SQLSMALLINT SQL_SS_TIMESTAMPOFFSET{ -155 };
 
@@ -251,7 +273,8 @@ bool contains_order_by(std::string_view sql) {
 // mssql_statement implementation
 // ============================================================================
 
-mssql_statement::mssql_statement(SQLHDBC dbc) : statement(), dbc_(dbc) {
+mssql_statement::mssql_statement(SQLHDBC dbc, std::shared_ptr<detail::transaction_status> status)
+	: statement(), dbc_(dbc), status_(std::move(status)) {
 	SQLRETURN ret{ SQLAllocHandle(SQL_HANDLE_STMT, dbc_, &stmt_) };
 	check_odbc_error(ret, SQL_HANDLE_DBC, dbc_, "Failed to allocate statement handle");
 }
@@ -263,11 +286,22 @@ mssql_statement::~mssql_statement() {
 	}
 }
 
+void mssql_statement::check(short ret, const std::string& context) {
+	if (ret == SQL_ERROR && status_ != nullptr && is_deadlock_victim(stmt_)) {
+		SQLUINTEGER mode{ SQL_AUTOCOMMIT_ON };
+		if (!SQL_SUCCEEDED(read_autocommit(dbc_, mode)) || mode == SQL_AUTOCOMMIT_OFF) {
+			*status_ = detail::transaction_status::rolled_back;
+		}
+	}
+	check_odbc_error(ret, SQL_HANDLE_STMT, stmt_, context);
+}
+
 void mssql_statement::execute(const std::string& command, const attribute_vector& values) {
+	detail::require_usable(status_);
 	SQLRETURN ret;
 
 	ret = SQLPrepare(stmt_, (SQLCHAR*)command.c_str(), SQL_NTS);
-	check_odbc_error(ret, SQL_HANDLE_STMT, stmt_, "SQLPrepare failed");
+	check(ret, "SQLPrepare failed");
 
 	if (!values.empty()) {
 		std::vector<SQLLEN> indicators(values.size());
@@ -350,7 +384,7 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 		affected_rows_ = 0;
 		return;
 	}
-	check_odbc_error(ret, SQL_HANDLE_STMT, stmt_, "SQLExecute failed");
+	check(ret, "SQLExecute failed");
 
 	SQLSMALLINT cols;
 	ret = SQLNumResultCols(stmt_, &cols);
@@ -367,13 +401,14 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 }
 
 std::size_t mssql_statement::read_insert_id() {
+	detail::require_usable(status_);
 	SQLRETURN ret{ SQL_SUCCESS };
 	while (num_columns_ == 0) {
 		ret = SQLMoreResults(stmt_);
 		if (ret == SQL_NO_DATA) {
 			return 0;
 		}
-		check_odbc_error(ret, SQL_HANDLE_STMT, stmt_, "SQLMoreResults failed");
+		check(ret, "SQLMoreResults failed");
 		SQLSMALLINT cols{ 0 };
 		check_odbc_error(SQLNumResultCols(stmt_, &cols), SQL_HANDLE_STMT, stmt_, "SQLNumResultCols failed");
 		num_columns_ = static_cast<unsigned short>(cols); // never negative
@@ -382,6 +417,9 @@ std::size_t mssql_statement::read_insert_id() {
 	SQLBIGINT id{ 0 };
 	SQLLEN indicator{ 0 };
 	ret = SQLFetch(stmt_);
+	if (ret == SQL_ERROR && is_deadlock_victim(stmt_)) {
+		check(ret, "SQLFetch failed");
+	}
 	if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) {
 		ret = SQLGetData(stmt_, 1, SQL_C_SBIGINT, &id, 0, &indicator);
 	}
@@ -397,6 +435,7 @@ bool mssql_statement::fetch() {
 		return false;
 	}
 
+	detail::require_usable(status_);
 	SQLRETURN ret{ SQLFetch(stmt_) };
 
 	if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) {
@@ -404,7 +443,7 @@ bool mssql_statement::fetch() {
 	} else if (ret == SQL_NO_DATA) {
 		return false;
 	} else {
-		check_odbc_error(ret, SQL_HANDLE_STMT, stmt_, "SQLFetch failed");
+		check(ret, "SQLFetch failed");
 		return false;
 	}
 }
@@ -550,6 +589,11 @@ void mssql_adapter::connect(const std::string& connection_string) {
 
 mssql_adapter::~mssql_adapter() {
 	if (dbc_ != nullptr) {
+		// SQLDisconnect fails while a transaction is open, and the server would keep its locks
+		SQLUINTEGER mode{ SQL_AUTOCOMMIT_OFF };
+		if (!SQL_SUCCEEDED(read_autocommit(dbc_, mode)) || mode == SQL_AUTOCOMMIT_OFF) {
+			SQLEndTran(SQL_HANDLE_DBC, dbc_, SQL_ROLLBACK);
+		}
 		SQLDisconnect(dbc_);
 		SQLFreeHandle(SQL_HANDLE_DBC, dbc_);
 		dbc_ = nullptr;
@@ -561,7 +605,7 @@ mssql_adapter::~mssql_adapter() {
 }
 
 std::unique_ptr<statement> mssql_adapter::query(const std::string& sql, const attribute_vector& values) {
-	auto stmt{ std::make_unique<mssql_statement>(dbc_) };
+	auto stmt{ std::make_unique<mssql_statement>(dbc_, status_) };
 	if (is_insert(sql)) {
 		// Read the new identity in the same batch: SCOPE_IDENTITY() is NULL in a later batch because
 		// the prepared INSERT is its own scope, and @@IDENTITY would return an identity inserted by
@@ -604,22 +648,45 @@ static void set_autocommit(SQLHDBC dbc, bool on) {
 	check_odbc_error(ret, SQL_HANDLE_DBC, dbc, "Failed to set autocommit");
 }
 
-static void end_transaction(SQLHDBC dbc, SQLSMALLINT completion) {
-	check_odbc_error(SQLEndTran(SQL_HANDLE_DBC, dbc, completion), SQL_HANDLE_DBC, dbc,
-					 completion == SQL_COMMIT ? "Commit failed" : "Rollback failed");
-	set_autocommit(dbc, true);
+void mssql_adapter::end_transaction(short completion) {
+	static_assert(std::is_same_v<SQLSMALLINT, short>, "header declares completion as short");
+	const bool commit{ completion == SQL_COMMIT };
+	check_odbc_error(SQLEndTran(SQL_HANDLE_DBC, dbc_, completion), SQL_HANDLE_DBC, dbc_,
+					 commit ? "Commit failed" : "Rollback failed");
+	try {
+		set_autocommit(dbc_, true);
+	} catch (const ex::activerecord& e) {
+		*status_ = detail::transaction_status::reset_failed;
+		throw ex::activerecord("The transaction was {} and must not be repeated, but the connection could not leave "
+							   "transaction mode; call rollback() or discard the connection. {}",
+							   commit ? "committed" : "rolled back", e.what());
+	}
+	*status_ = detail::transaction_status::usable;
 }
 
 void mssql_adapter::begin_transaction() {
+	detail::require_usable(status_);
+	SQLUINTEGER mode{ SQL_AUTOCOMMIT_ON };
+	check_odbc_error(read_autocommit(dbc_, mode), SQL_HANDLE_DBC, dbc_, "Failed to read autocommit");
+	if (mode == SQL_AUTOCOMMIT_OFF) {
+		detail::throw_transaction_open();
+	}
 	set_autocommit(dbc_, false);
+	count_transaction();
 }
 
 void mssql_adapter::commit() {
-	end_transaction(dbc_, SQL_COMMIT);
+	detail::require_usable(status_);
+	end_transaction(SQL_COMMIT);
 }
 
 void mssql_adapter::rollback() {
-	end_transaction(dbc_, SQL_ROLLBACK);
+	if (*status_ == detail::transaction_status::reset_failed) {
+		set_autocommit(dbc_, true); // the transaction itself has ended
+		*status_ = detail::transaction_status::usable;
+		return;
+	}
+	end_transaction(SQL_ROLLBACK);
 }
 
 std::string mssql_adapter::escape(std::string_view str) const {

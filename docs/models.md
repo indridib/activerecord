@@ -461,7 +461,7 @@ struct Post : ar::typed_model<Post> {
 - **`destroy()`:** a new record returns `false` without hooks. The existing checks (read-only, primary key loaded) also come before `before_destroy`.
 - **Exceptions:** an exception from a hook propagates out of `save()`, `destroy()` or `is_valid()`.
   - From a validation or `before_*` hook, nothing was written. Neither was anything from `after_update` or `after_save` after a no-op save.
-  - From `after_create`, `after_update` or `after_save` after a save that wrote, or from `after_destroy`, the INSERT, UPDATE or DELETE has already run. Outside a [transaction](#transactions) it stays. Inside a transaction that does not commit, the database rolls it back, but the C++ object is not restored: after an insert it keeps its new id and is no longer a new record, after an update it keeps its new `updated_at` and `version`, and after a destroy it is a new record again. Reload or discard such objects.
+  - From `after_create`, `after_update` or `after_save` after a save that wrote, or from `after_destroy`, the INSERT, UPDATE or DELETE has already run. Outside a [transaction](#transactions) it stays. Inside a transaction that does not commit, the database rolls it back, but the C++ object is not restored: after an insert it keeps its new id and is no longer a new record, after an update it keeps its new `updated_at` and `version`, and after a destroy it is a new record again. Reload or discard an updated or destroyed object. After a rolled-back **insert**, discard the object and its copies and build a new one: its id was never stored, and the database may give the same id to another row, which a reload or a later save would then touch.
 - **Typed calls only:** hooks run when `save()` / `destroy()` are called on the typed model. A call through a `model&` skips them, as it skips validations. The classic `ar::model` has no callbacks.
 - **No cost when unused:** hooks are found at compile time. A model without them sends the same SQL as before, and hooks add no data members, vtable or runtime check.
 
@@ -571,10 +571,13 @@ Check the flag with `user.is_readonly()`. On a typed model, the check comes befo
 } // without commit(), both updates are rolled back here
 ```
 
-`save()` returns `false` without throwing when validation fails, so commit only when every save succeeded. The rollback happens when the transaction leaves its scope without a successful `commit()`, whether because a save returned `false` or because one threw.
+`save()` returns `false` without throwing when validation fails, so commit only when every save succeeded. The rollback is attempted when the transaction leaves its scope without a successful `commit()`, whether because a save returned `false` or because one threw. An error from that rollback is not reported.
 
 - **Ending it early:** `rollback()` ends the transaction at once. Calling `commit()` or `rollback()` again does nothing.
-- **Nesting:** there are no nested transactions or savepoints; do not start a second `ar::transaction` while one is open on the same connection.
+- **Nesting:** there are no nested transactions or savepoints. Starting a second transaction while one is open on the same connection throws `ex::activerecord` and leaves the open one as it was.
+- **After a database error:** let the exception leave the scope, so that the transaction rolls back, and then retry the whole transaction if that makes sense, but never when the message says that the work was committed (possible on SQL Server). The server may already have rolled everything back (after a deadlock, for example); when the adapter detects that, `commit()` throws instead of reporting success (see [Adapters](adapters.md#when-the-server-ends-a-transaction)).
+- **After a failed `commit()`:** the exception is the answer. Do not call `commit()` again to find out whether it worked. The one useful retry is SQLite's "database is locked", which leaves the transaction open.
+- **Ended by something else:** if the transaction has already ended (MySQL commits it on DDL) and a newer one has begun on the connection, the old `ar::transaction` leaves the newer one alone: its `commit()` and `rollback()` throw, and its destructor does nothing.
 - **Copying:** a transaction cannot be copied or moved.
 - **Table creation:** inside a transaction, the database's rules for DDL apply (see [Creating Tables](tables.md#how-create_table-works)).
 - **The connection API:** `begin_transaction()`, `commit()` and `rollback()` on a connection do the same without the automatic rollback (see [Adapters](adapters.md#transactions)).

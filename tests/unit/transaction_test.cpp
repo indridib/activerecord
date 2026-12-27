@@ -12,11 +12,110 @@
 #include <activerecord/model.h>
 #include <activerecord/transaction.h>
 #include <gtest/gtest.h>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+using namespace ar;
+
+// ============================================================================
+// The guard's own rules, with a connection that only records calls
+// ============================================================================
+
+namespace {
+
+class recording_connection : public connection {
+  public:
+	explicit recording_connection(bool counts) : counts_(counts) {}
+
+	std::size_t insert_id() const override { return 0; }
+	std::unique_ptr<statement> query(const std::string& /*sql*/, const attribute_vector& /*values*/) override {
+		return nullptr;
+	}
+	void limit(std::string& /*sql*/, std::int64_t /*offset*/, std::int64_t /*limit*/) const override {}
+
+	void begin_transaction() override {
+		record("begin");
+		if (counts_) {
+			count_transaction();
+		}
+	}
+	void commit() override { record("commit"); }
+	void rollback() override { record("rollback"); }
+
+	std::vector<std::string> calls{};
+	std::string failing{}; // this call throws after it is recorded
+
+  private:
+	void record(const std::string& call) {
+		calls.push_back(call);
+		if (call == failing) {
+			throw ex::activerecord("{} failed", call);
+		}
+	}
+
+	bool counts_{ false };
+};
+
+using calls = std::vector<std::string>;
+
+} // namespace
+
+TEST(TransactionGuardTest, RollsBackAfterFailedCommit) {
+	for (const bool counts : { true, false }) {
+		const auto conn{ std::make_shared<recording_connection>(counts) };
+		{
+			transaction tx{ conn };
+			conn->failing = "commit";
+			EXPECT_THROW(tx.commit(), ex::activerecord);
+		}
+		EXPECT_EQ((calls{ "begin", "commit", "rollback" }), conn->calls);
+	}
+}
+
+TEST(TransactionGuardTest, LeavesNewerTransactionAlone) {
+	const auto conn{ std::make_shared<recording_connection>(true) };
+	{
+		transaction old{ conn };
+		conn->begin_transaction();
+		EXPECT_THROW(old.commit(), ex::activerecord);
+		EXPECT_THROW(old.rollback(), ex::activerecord);
+	}
+	EXPECT_EQ((calls{ "begin", "begin" }), conn->calls);
+}
+
+TEST(TransactionGuardTest, FinishedGuardStaysFinishedAfterNewerBegin) {
+	const auto conn{ std::make_shared<recording_connection>(true) };
+	{
+		transaction old{ conn };
+		old.commit();
+		conn->begin_transaction();
+		EXPECT_NO_THROW(old.commit());
+		EXPECT_NO_THROW(old.rollback());
+	}
+	EXPECT_EQ((calls{ "begin", "commit", "begin" }), conn->calls);
+}
+
+// An adapter that does not call count_transaction() keeps the guard's earlier behavior
+TEST(TransactionGuardTest, AdapterWithoutCountStillRollsBack) {
+	const auto conn{ std::make_shared<recording_connection>(false) };
+	{
+		const transaction old{ conn };
+		conn->begin_transaction();
+	}
+	EXPECT_EQ((calls{ "begin", "begin", "rollback" }), conn->calls);
+}
+
+TEST(TransactionGuardTest, DestructorSuppressesFailedRollback) {
+	const auto conn{ std::make_shared<recording_connection>(true) };
+	conn->failing = "rollback";
+	EXPECT_NO_THROW({ const transaction tx{ conn }; });
+	EXPECT_EQ((calls{ "begin", "rollback" }), conn->calls);
+}
 
 #ifdef AR_SQLITE
 #include <activerecord/adapters/sqlite_adapter.h>
-
-using namespace ar;
 
 // Test fixture with in-memory database
 class TransactionTest : public ::testing::Test {

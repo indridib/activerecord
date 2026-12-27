@@ -10,7 +10,12 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/adapters/sqlite_adapter.h>
+#include <activerecord/transaction.h>
+#include <filesystem>
 #include <gtest/gtest.h>
+#include <memory>
+#include <string>
+#include <utility>
 
 using namespace ar;
 
@@ -354,4 +359,145 @@ TEST_F(SQLiteAdapterTest, NullFieldConversion) {
 
 TEST_F(SQLiteAdapterTest, AcceptsLimitForUpdateAndDelete) {
 	EXPECT_FALSE(adapter->accepts_limit_and_order_for_update_and_delete());
+}
+
+// ==============================================================================
+// Errors and the end of a result in fetch()
+// ==============================================================================
+
+namespace {
+// Error message, or empty when nothing was thrown
+template <class F> std::string error_of(F&& action) {
+	try {
+		std::forward<F>(action)();
+	} catch (const ex::activerecord& e) {
+		return e.what();
+	}
+	return {};
+}
+} // namespace
+
+TEST_F(SQLiteAdapterTest, FetchThrowsOnErrorInTheMiddleOfAResult) {
+	for (int i{ 0 }; i < 5; ++i) {
+		adapter->query("INSERT INTO users (name) VALUES ('U')");
+	}
+	// abs() of the smallest integer overflows in row 3
+	const auto stmt{ adapter->query(
+		"SELECT CASE WHEN id = 3 THEN abs(-9223372036854775807 - 1) ELSE id END AS v FROM users ORDER BY id") };
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_TRUE(stmt->fetch());
+	const std::string first{ error_of([&] { stmt->fetch(); }) };
+	EXPECT_NE(std::string::npos, first.find("integer overflow")) << first;
+	EXPECT_EQ(first, error_of([&] { stmt->fetch(); }));
+
+	EXPECT_NO_THROW(adapter->query("SELECT 1")); // outside a transaction nothing is blocked
+}
+
+TEST_F(SQLiteAdapterTest, FetchStaysAtTheEnd) {
+	const auto empty{ adapter->query("SELECT id FROM users") };
+	EXPECT_FALSE(empty->fetch());
+
+	const auto insert{ adapter->query("INSERT INTO users (name) VALUES ('Once')") };
+	EXPECT_FALSE(insert->fetch());
+	EXPECT_FALSE(insert->fetch());
+	EXPECT_FALSE(insert->fetch());
+	EXPECT_FALSE(empty->fetch());
+
+	const auto rows{ adapter->query("SELECT id FROM users") };
+	EXPECT_TRUE(rows->fetch());
+	EXPECT_FALSE(rows->fetch());
+	EXPECT_FALSE(rows->fetch());
+}
+
+TEST_F(SQLiteAdapterTest, ExecuteAgainStartsOver) {
+	const auto stmt{ adapter->query("SELECT 1 AS v") };
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_FALSE(stmt->fetch());
+	EXPECT_THROW(stmt->execute("SELECT abs(-9223372036854775807 - 1)", {}), ex::activerecord);
+	EXPECT_THROW(stmt->fetch(), ex::activerecord);
+	stmt->execute("SELECT 2 AS v", {});
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_FALSE(stmt->fetch());
+}
+
+TEST_F(SQLiteAdapterTest, StatementMayOutliveItsAdapter) {
+	adapter->query("INSERT INTO users (name) VALUES ('A')");
+	adapter->query("INSERT INTO users (name) VALUES ('B')");
+	const auto stmt{ adapter->query("SELECT id FROM users") };
+	adapter.reset();
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_FALSE(stmt->fetch());
+}
+
+// ==============================================================================
+// Transactions SQLite ends by itself
+// ==============================================================================
+
+TEST_F(SQLiteAdapterTest, ConflictRollbackBlocksTheConnectionUntilRollback) {
+	adapter->query("INSERT INTO users (id, name) VALUES (1, 'Before')");
+	adapter->query("INSERT INTO users (id, name) VALUES (2, 'Before')");
+	const auto cursor{ adapter->query("SELECT id FROM users") };
+	EXPECT_TRUE(cursor->fetch());
+
+	adapter->begin_transaction();
+	adapter->query("INSERT INTO users (id, name) VALUES (3, 'Lost')");
+	const std::string original{ error_of(
+		[&] { adapter->query("INSERT OR ROLLBACK INTO users (id, name) VALUES (1, 'Duplicate')"); }) };
+	EXPECT_NE(std::string::npos, original.find("UNIQUE")) << original;
+
+	for (int i{ 0 }; i < 2; ++i) {
+		EXPECT_THROW(adapter->query("INSERT INTO users (id, name) VALUES (4, 'Outside')"), ex::activerecord);
+		EXPECT_THROW(cursor->execute("INSERT INTO users (id, name) VALUES (5, 'Outside')", {}), ex::activerecord);
+		EXPECT_THROW(cursor->fetch(), ex::activerecord);
+		EXPECT_THROW(adapter->begin_transaction(), ex::activerecord);
+		EXPECT_THROW(adapter->commit(), ex::activerecord);
+	}
+
+	EXPECT_NO_THROW(adapter->rollback());
+	adapter->begin_transaction();
+	adapter->query("INSERT INTO users (id, name) VALUES (6, 'After')");
+	adapter->commit();
+
+	const auto stmt{ adapter->query("SELECT group_concat(id, ',') AS ids FROM (SELECT id FROM users ORDER BY id)") };
+	attribute_map row;
+	ASSERT_TRUE(stmt->fetch());
+	stmt->get_attributes(row);
+	EXPECT_EQ("1,2,6", row.at("ids").as_string());
+}
+
+TEST_F(SQLiteAdapterTest, ConflictAbortKeepsTheTransaction) {
+	adapter->begin_transaction();
+	adapter->query("INSERT INTO users (id, name) VALUES (1, 'Kept')");
+	EXPECT_THROW(adapter->query("INSERT OR ABORT INTO users (id, name) VALUES (1, 'Duplicate')"), ex::activerecord);
+	adapter->query("INSERT INTO users (id, name) VALUES (2, 'Kept')");
+	adapter->commit();
+
+	const auto stmt{ adapter->query("SELECT id FROM users") };
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_FALSE(stmt->fetch());
+}
+
+TEST(SQLiteTransactionTest, BusyCommitCanBeRetried) {
+	const auto file{ std::filesystem::temp_directory_path() / "ar_busy_commit_test.sqlite" };
+	std::filesystem::remove(file);
+	{
+		const auto writer{ std::make_shared<sqlite_adapter>(file.string()) };
+		writer->query("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+		writer->query("INSERT INTO t VALUES (1)");
+		writer->query("INSERT INTO t VALUES (2)");
+
+		sqlite_adapter reader{ file.string() };
+		auto open_read{ reader.query("SELECT id FROM t") }; // its shared lock blocks the commit
+		transaction tx{ writer };
+		writer->query("INSERT INTO t VALUES (3)");
+		EXPECT_THROW(tx.commit(), ex::activerecord);
+		open_read.reset();
+		EXPECT_NO_THROW(tx.commit());
+
+		const auto stmt{ reader.query("SELECT id FROM t WHERE id = 3") };
+		EXPECT_TRUE(stmt->fetch());
+	}
+	std::filesystem::remove(file);
 }

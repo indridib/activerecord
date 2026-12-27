@@ -236,3 +236,28 @@ try {
     throw;
 }
 ```
+
+`begin_transaction()` throws `ar::ex::activerecord` if a transaction is already open, and the open one is not affected.
+
+#### When the server ends a transaction
+
+A database can roll back an open transaction by itself. Without a check, the next `commit()` would report success although nothing was stored. The adapters detect these cases:
+
+| Database | Detected | Until you call `rollback()` |
+|---|---|---|
+| SQLite | any statement error that ends the transaction, such as `ON CONFLICT ROLLBACK` | the connection refuses new work |
+| MySQL | deadlock (error 1213) while a statement runs | the connection refuses new work |
+| SQL Server | deadlock (error 1205) while a statement runs or moves to its next row | the connection refuses new work |
+| PostgreSQL | any server error that aborts the transaction, such as a duplicate key | the server refuses statements, and `commit()` throws and ends the transaction |
+
+Refusing new work means that `query()`, `begin_transaction()` and `commit()` throw, and so does a statement you kept when it would run again or read more rows from the database. Rows and ids already read stay available.
+
+`rollback()` makes the connection usable again. `ar::transaction` tries it for you when it leaves its scope; if that fails, the connection stays blocked. On PostgreSQL, `commit()` also throws when no transaction is open.
+
+After a failed `commit()`, do not call it again to find out whether it worked; see [Transactions](models.md#transactions).
+
+On SQL Server a commit can succeed and the connection then fail to return to normal mode. The exception says so: the work is stored and must not be repeated. Call `rollback()` to try again, or discard the connection.
+
+Not detected: other SQL Server errors that end a transaction (`SET XACT_ABORT ON`), MySQL's `innodb_rollback_on_timeout`, and transactions started or ended with raw SQL such as `query("BEGIN")`.
+
+A custom adapter should call `count_transaction()` after each successful begin. Without it, an `ar::transaction` whose transaction has already ended may roll back a newer one.

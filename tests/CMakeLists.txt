@@ -83,6 +83,7 @@ if(AR_SQLITE OR AR_MYSQL OR AR_POSTGRES OR AR_MSSQL)
     integration/relations_integration_test.cpp
     integration/callbacks_integration_test.cpp
     integration/quoting_integration_test.cpp
+    integration/transaction_integration_test.cpp
   )
 
   # SQLite-specific adapter tests

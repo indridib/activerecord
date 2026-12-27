@@ -13,8 +13,11 @@
 #include <activerecord/schema.h>
 #include <cctype>
 #include <format>
+#include <memory>
 #include <sqlite3.h>
 #include <string>
+#include <string_view>
+#include <utility>
 
 namespace ar {
 
@@ -85,9 +88,10 @@ std::string normalize_sqlite_datetime(std::string value) {
 // sqlite_statement implementation
 // ============================================================================
 
-static_assert(SQLITE_OK == 0, "sqlite_statement::first_step_result_ default assumes SQLITE_OK == 0");
+static_assert(SQLITE_OK == 0, "sqlite_statement::step_result_ default assumes SQLITE_OK == 0");
 
-sqlite_statement::sqlite_statement(sqlite3* db) : statement(), db_(db) {}
+sqlite_statement::sqlite_statement(sqlite3* db, std::shared_ptr<detail::transaction_status> status)
+	: statement(), db_(db), status_(std::move(status)) {}
 
 sqlite_statement::~sqlite_statement() {
 	if (stmt_ != nullptr) {
@@ -97,6 +101,14 @@ sqlite_statement::~sqlite_statement() {
 }
 
 void sqlite_statement::execute(const std::string& command, const attribute_vector& values) {
+	detail::require_usable(status_);
+	sqlite3_finalize(stmt_);
+	stmt_ = nullptr;
+	step_result_ = SQLITE_OK;
+	used_first_result_ = false;
+	error_.clear();
+	affected_rows_ = 0;
+
 	int rc{ sqlite3_prepare_v2(db_, command.c_str(), static_cast<int>(command.length()), &stmt_, nullptr) };
 	if (rc != SQLITE_OK) {
 		std::string error{ "SQLite prepare error: " };
@@ -148,27 +160,34 @@ void sqlite_statement::execute(const std::string& command, const attribute_vecto
 
 	// Execute the statement immediately (first step)
 	// This ensures DDL/DML statements execute, and SELECT statements get their first row
-	first_step_result_ = sqlite3_step(stmt_);
-	used_first_result_ = false;
+	step("SQLite execute error: ");
 	affected_rows_ = (sqlite3_stmt_readonly(stmt_) != 0) ? 0 : static_cast<std::size_t>(sqlite3_changes(db_));
+}
 
-	if (first_step_result_ != SQLITE_ROW && first_step_result_ != SQLITE_DONE) {
-		std::string error{ "SQLite execute error: " };
-		error += sqlite3_errmsg(db_);
-		throw ex::activerecord(error);
+void sqlite_statement::step(std::string_view context) {
+	detail::require_usable(status_);
+	const bool in_transaction{ sqlite3_get_autocommit(db_) == 0 };
+	step_result_ = sqlite3_step(stmt_);
+	if (step_result_ == SQLITE_ROW || step_result_ == SQLITE_DONE) {
+		return;
 	}
+	error_ = std::string{ context } + sqlite3_errmsg(db_);
+	if (in_transaction && sqlite3_get_autocommit(db_) != 0 && status_ != nullptr) {
+		*status_ = detail::transaction_status::rolled_back;
+	}
+	throw ex::activerecord(error_);
 }
 
 bool sqlite_statement::fetch() {
-	// On first fetch, use the result from execute()
-	int rc;
-	if (!used_first_result_) {
-		rc = first_step_result_;
-		used_first_result_ = true;
-	} else {
-		rc = sqlite3_step(stmt_);
+	// Only a row can be followed by another step: after the end, sqlite3_step() would run the statement again
+	if (used_first_result_ && step_result_ == SQLITE_ROW) {
+		step("SQLite fetch error: ");
 	}
-	return (rc == SQLITE_ROW);
+	used_first_result_ = true;
+	if (!error_.empty()) {
+		throw ex::activerecord(error_);
+	}
+	return step_result_ == SQLITE_ROW;
 }
 
 void sqlite_statement::get_attributes(attribute_map& attributes) {
@@ -242,7 +261,7 @@ sqlite_adapter::~sqlite_adapter() {
 }
 
 std::unique_ptr<statement> sqlite_adapter::query(const std::string& sql, const attribute_vector& values) {
-	auto stmt{ std::make_unique<sqlite_statement>(db_) };
+	auto stmt{ std::make_unique<sqlite_statement>(db_, status_) };
 	stmt->execute(sql, values);
 	return stmt;
 }
@@ -266,7 +285,12 @@ std::size_t sqlite_adapter::insert_id() const {
 }
 
 void sqlite_adapter::begin_transaction() {
+	detail::require_usable(status_);
+	if (sqlite3_get_autocommit(db_) == 0) {
+		detail::throw_transaction_open();
+	}
 	query("BEGIN TRANSACTION");
+	count_transaction();
 }
 
 void sqlite_adapter::commit() {
@@ -274,7 +298,11 @@ void sqlite_adapter::commit() {
 }
 
 void sqlite_adapter::rollback() {
-	query("ROLLBACK");
+	const bool already_ended{ *status_ == detail::transaction_status::rolled_back && sqlite3_get_autocommit(db_) != 0 };
+	if (!already_ended) {
+		sqlite_statement{ db_ }.execute("ROLLBACK", {}); // query() refuses while the connection is blocked
+	}
+	*status_ = detail::transaction_status::usable;
 }
 
 // ============================================================================

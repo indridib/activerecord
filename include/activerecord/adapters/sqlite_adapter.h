@@ -24,7 +24,7 @@ namespace ar {
  */
 class sqlite_statement : public statement {
   public:
-	explicit sqlite_statement(sqlite3* db);
+	explicit sqlite_statement(sqlite3* db, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~sqlite_statement() override;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
@@ -33,12 +33,15 @@ class sqlite_statement : public statement {
 	std::size_t affected_rows() const noexcept override { return affected_rows_; }
 
   private:
+	void step(std::string_view context);
 	static attribute field_as_attribute(sqlite3_stmt* stmt, int column_index);
 
-	sqlite3* db_{ nullptr };		  // Non-owning pointer to database connection
-	sqlite3_stmt* stmt_{ nullptr };	  // Owned prepared statement (finalized in destructor)
-	int first_step_result_{ 0 };	  // Result from first sqlite3_step() call (0 == SQLITE_OK)
-	bool used_first_result_{ false }; // Whether first result has been consumed by fetch()
+	sqlite3* db_{ nullptr };		// Non-owning pointer to database connection
+	sqlite3_stmt* stmt_{ nullptr }; // Owned prepared statement (finalized in destructor)
+	std::shared_ptr<detail::transaction_status> status_{};
+	int step_result_{ 0 };			  // Result of the last sqlite3_step() call (0 == SQLITE_OK)
+	bool used_first_result_{ false }; // Whether the row read by execute() has been consumed by fetch()
+	std::string error_{};			  // Message of a failed step; every later fetch() throws it again
 	std::size_t affected_rows_{ 0 };
 };
 
@@ -72,6 +75,7 @@ class sqlite_adapter : public connection {
 
   private:
 	sqlite3* db_{ nullptr }; // Owned database handle (closed in destructor)
+	std::shared_ptr<detail::transaction_status> status_{ std::make_shared<detail::transaction_status>() };
 };
 
 } // namespace ar

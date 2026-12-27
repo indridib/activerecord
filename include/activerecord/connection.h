@@ -30,6 +30,32 @@ struct table_schema;
 struct column_schema;
 enum class column_type : std::uint8_t;
 enum class fk_action : std::uint8_t;
+class transaction;
+
+namespace detail {
+/** State a built-in adapter shares with its statements after a transaction ended unexpectedly. */
+enum class transaction_status : std::uint8_t {
+	usable,
+	rolled_back, // the server rolled back the open transaction
+	reset_failed // SQL Server: the transaction ended, but autocommit could not be turned on again
+};
+
+/** Throws ex::activerecord unless the connection is usable. A null status never blocks. */
+inline void require_usable(const std::shared_ptr<transaction_status>& status) {
+	if (status == nullptr || *status == transaction_status::usable) {
+		return;
+	}
+	if (*status == transaction_status::rolled_back) {
+		throw ex::activerecord("The server rolled back this transaction; call rollback() before using the connection");
+	}
+	throw ex::activerecord("The connection could not leave transaction mode. The finished transaction must not be "
+						   "repeated; call rollback() or discard the connection");
+}
+
+[[noreturn]] inline void throw_transaction_open() {
+	throw ex::activerecord("A transaction is already open on this connection; transactions cannot be nested");
+}
+} // namespace detail
 
 /**
  * a general db statement class
@@ -151,17 +177,19 @@ class connection {
 
 
 	/**
-	 * Begin a database transaction.
+	 * Begin a database transaction. The built-in adapters throw ex::activerecord if one is already open.
 	 */
 	virtual void begin_transaction() = 0;
 
 	/**
-	 * Commit the current transaction.
+	 * Commit the current transaction. The built-in adapters throw ex::activerecord if the server is known to
+	 * have rolled it back. Do not retry a failed commit to find out whether it worked.
 	 */
 	virtual void commit() = 0;
 
 	/**
-	 * Roll back the current transaction.
+	 * Roll back the current transaction. After the server rolled it back by itself (a deadlock, for example),
+	 * this makes the connection usable again.
 	 */
 	virtual void rollback() = 0;
 
@@ -257,7 +285,12 @@ class connection {
 	/** Appended to CREATE TABLE (...), e.g. " ENGINE=InnoDB". */
 	virtual std::string table_suffix_sql() const { return {}; }
 
+	/** Call after each successful begin, so that ar::transaction can tell its own transaction from a newer one. */
+	void count_transaction() noexcept { ++transaction_id_; }
+
   private:
+	friend class transaction;
+
 	static bool query_true(const std::map<std::string, std::string>& query, std::string_view key) {
 		const auto iter{ query.find(std::string(key)) };
 		if (iter == query.end()) {
@@ -463,6 +496,8 @@ class connection {
 			info.database = should_decode ? percent_decode(db_path) : std::string(db_path);
 		}
 	}
+
+	std::uint64_t transaction_id_{ 0 }; // Transactions begun so far; stays 0 if the adapter does not count
 };
 
 } // namespace ar

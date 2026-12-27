@@ -5,6 +5,12 @@
 ### Fixed
 
 - A range-for loop over a chained temporary query, such as `for (const User& user : ar::query<User>().where("active = ?", true))` as shown in [Lazy Iteration](docs/query_api.md#lazy-iteration), used a destroyed query. Each chained call returned a reference into the temporary, which was destroyed before the loop started; compilers without C++23's lifetime extension for range-for (P2718), including GCC 14 and Clang 18, ran the loop on a dangling query (AddressSanitizer: stack-use-after-scope). A view pipeline stored from a chained temporary did the same. Chaining on a temporary query now returns the query by value, so it lives as long as the loop or view.
+- `commit()` could report success although the server had rolled the transaction back: on PostgreSQL after a statement error that aborted it, on MySQL and SQL Server after a deadlock. On MySQL and SQL Server, statements after the deadlock also ran outside the lost transaction, and on MySQL they stayed stored. `commit()` now throws, and on SQLite, MySQL and SQL Server the connection refuses new work until `rollback()`. See [When the server ends a transaction](docs/adapters.md#when-the-server-ends-a-transaction).
+- A second `begin_transaction()` on a connection with an open transaction was accepted by MySQL (which committed the first one), PostgreSQL and SQL Server. It now throws on every adapter and leaves the first transaction open.
+- An `ar::transaction` whose transaction had already ended could roll back a newer transaction on the same connection.
+- SQL Server: a connection destroyed with an open transaction kept its locks, so other connections waited. It now attempts a rollback first.
+- SQLite: an error in the middle of a result looked like its end, so callers got only part of the rows. `fetch()` now throws. Calling `fetch()` again after the end no longer runs the statement again, which repeated an INSERT.
+- The documentation advised reloading a record after its insert was rolled back. Discard it instead; see [Callbacks](docs/models.md#callbacks).
 
 ### Changed
 
@@ -12,6 +18,8 @@
   - Taking a method's address, as in `auto p = &ar::query<User>::order;`, no longer compiles.
   - `auto& q = ar::query<User>().order("id");` no longer compiles: the result is now a value (before, `q` dangled). Use `auto q = ...`.
   - `std::move(q).where(...)` now moves the query out of `q`.
+- Code that relied on the transaction behavior fixed above now gets `ar::ex::activerecord`: a second begin (on MySQL also as a way to commit the first transaction), a commit after a detected server rollback, a PostgreSQL `commit()` with no open transaction, and a SQLite result cut short by an error.
+- `ar::connection` and the built-in adapter classes changed size, so programs must be recompiled.
 
 ## 1.0.1, 2026-12-16
 
