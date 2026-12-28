@@ -23,6 +23,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 using namespace ar;
 using namespace ar::test;
@@ -215,6 +216,93 @@ TEST_P(DatabaseAdapterTest, BooleanValues) {
 	auto users = q.where("name = ?", "Active User").all();
 	ASSERT_EQ(1, users.size());
 	// Note: Boolean handling may vary by database
+}
+
+// ==============================================================================
+// One statement executed several times
+// ==============================================================================
+
+TEST_P(DatabaseAdapterTest, StatementExecutedAgainReadsOnlyTheNewResult) {
+	const auto stmt{ adapter_->query("SELECT 1 AS a") };
+	stmt->execute("SELECT 2 AS b, 3 AS c", {});
+	ASSERT_TRUE(stmt->fetch());
+	attribute_map row;
+	stmt->get_attributes(row);
+	EXPECT_EQ(2U, row.size());
+	EXPECT_EQ(2, row["b"].as_integer());
+	EXPECT_EQ(3, row["c"].as_integer());
+	EXPECT_FALSE(stmt->fetch());
+
+	stmt->execute("INSERT INTO users (name) VALUES (?), (?)", { "Ann", "Bob" });
+	EXPECT_EQ(2U, stmt->affected_rows());
+	EXPECT_FALSE(stmt->fetch());
+	row.clear();
+	stmt->get_attributes(row);
+	EXPECT_TRUE(row.empty());
+
+	stmt->execute("SELECT name FROM users WHERE name = ?", { "Bob" });
+	ASSERT_TRUE(stmt->fetch());
+	stmt->get_attributes(row);
+	EXPECT_EQ("Bob", row["name"].as_string());
+}
+
+TEST_P(DatabaseAdapterTest, InsertStatementCanBeExecutedAgain) {
+	const auto stmt{ adapter_->query("INSERT INTO users (name) VALUES (?)", { "Ann" }) };
+	stmt->execute("SELECT name FROM users", {});
+	ASSERT_TRUE(stmt->fetch());
+	attribute_map row;
+	stmt->get_attributes(row);
+	EXPECT_EQ("Ann", row["name"].as_string());
+	EXPECT_FALSE(stmt->fetch());
+}
+
+TEST_P(DatabaseAdapterTest, StatementThatFailsWhenExecutedAgainKeepsNothing) {
+	for (const char* first : { "SELECT 1 AS a", "INSERT INTO users (name) VALUES ('Ann')" }) {
+		SCOPED_TRACE(first);
+		const auto stmt{ adapter_->query(first) };
+		EXPECT_THROW(stmt->execute("SELECT * FROM no_such_table", {}), ex::activerecord);
+		EXPECT_EQ(0U, stmt->affected_rows());
+		EXPECT_NO_THROW(EXPECT_FALSE(stmt->fetch()));
+		attribute_map row;
+		stmt->get_attributes(row);
+		EXPECT_TRUE(row.empty());
+		EXPECT_TRUE(adapter_->query("SELECT 1 AS a")->fetch()) << "the kept statement blocks the connection";
+
+		stmt->execute("SELECT 5 AS n", {});
+		ASSERT_TRUE(stmt->fetch());
+		stmt->get_attributes(row);
+		EXPECT_EQ(5, row["n"].as_integer());
+	}
+}
+
+// ==============================================================================
+// Adapters and statements own driver handles, so they must not be copied
+// ==============================================================================
+
+template <class T> void expect_not_copyable() {
+	EXPECT_FALSE(std::is_copy_constructible_v<T>);
+	EXPECT_FALSE(std::is_copy_assignable_v<T>);
+	EXPECT_FALSE(std::is_move_constructible_v<T>);
+	EXPECT_FALSE(std::is_move_assignable_v<T>);
+}
+
+TEST(AdapterCopyTest, AdaptersAndStatementsAreNotCopyable) {
+#ifdef AR_SQLITE
+	expect_not_copyable<sqlite_adapter>();
+	expect_not_copyable<sqlite_statement>();
+#endif
+#ifdef AR_MYSQL
+	expect_not_copyable<mysql_adapter>();
+	expect_not_copyable<mysql_statement>();
+#endif
+#ifdef AR_POSTGRES
+	expect_not_copyable<postgres_adapter>();
+	expect_not_copyable<postgres_statement>();
+#endif
+#ifdef AR_MSSQL
+	expect_not_copyable<mssql_adapter>();
+	expect_not_copyable<mssql_statement>();
+#endif
 }
 
 #ifdef AR_MSSQL
@@ -605,6 +693,23 @@ TEST_P(PostgresInsertKeyTest, DateKeyUsesTheDateStyleOfItsOwnResult) {
 	EXPECT_EQ("2026-01-02", iso_style->returned_key().as_string());
 	conn.reset();
 	EXPECT_EQ("2026-01-02", iso_style->returned_key().as_string());
+}
+
+TEST_P(PostgresInsertKeyTest, StatementExecutedAgainReturnsOnlyTheNewKey) {
+	const std::string sql{ "SELECT DATE '2026-01-02' AS id" };
+	const auto stmt{ adapter_->query(sql) };
+	EXPECT_EQ("2026-01-02", stmt->returned_key().as_string());
+
+	adapter_->query("SET DateStyle = 'SQL, DMY'");
+	stmt->execute(sql, {});
+	EXPECT_THROW(stmt->returned_key(), ex::activerecord);
+
+	adapter_->query("SET DateStyle = 'ISO'");
+	stmt->execute(sql, {});
+	EXPECT_EQ("2026-01-02", stmt->returned_key().as_string());
+
+	EXPECT_THROW(stmt->execute("SELECT * FROM no_such_table", {}), ex::activerecord);
+	EXPECT_THROW(stmt->returned_key(), ex::activerecord);
 }
 
 TEST_P(PostgresInsertKeyTest, ReturnedKeyNeedsExactlyOneValue) {

@@ -282,6 +282,11 @@ void mssql_statement::check(short ret, const std::string& context) {
 
 void mssql_statement::execute(const std::string& command, const attribute_vector& values) {
 	detail::require_usable(status_);
+	num_columns_ = 0;
+	has_data_ = false;
+	affected_rows_ = 0;
+	check(SQLFreeStmt(stmt_, SQL_CLOSE), "Closing the previous result failed"); // SQLPrepare fails while it is open
+	check(SQLFreeStmt(stmt_, SQL_RESET_PARAMS), "Resetting the previous parameters failed");
 	SQLRETURN ret;
 
 	ret = SQLPrepare(stmt_, (SQLCHAR*)command.c_str(), SQL_NTS);
@@ -363,9 +368,6 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 	// SQL_NO_DATA is not an error: an UPDATE or DELETE that matched no rows. Report 0 affected
 	// rows so callers can react (e.g. model's optimistic locking throws ex::stale_record).
 	if (ret == SQL_NO_DATA) {
-		num_columns_ = 0;
-		has_data_ = false;
-		affected_rows_ = 0;
 		return;
 	}
 	check(ret, "SQLExecute failed");
@@ -376,7 +378,6 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 
 	num_columns_ = static_cast<unsigned short>(cols); // SQLNumResultCols never reports a negative count
 	has_data_ = (num_columns_ > 0);
-	affected_rows_ = 0;
 	SQLLEN row_count{ 0 };
 	ret = SQLRowCount(stmt_, &row_count);
 	if ((ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) && row_count > 0) {

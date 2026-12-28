@@ -26,6 +26,8 @@ class sqlite_statement : public statement {
   public:
 	explicit sqlite_statement(sqlite3* db, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~sqlite_statement() override;
+	sqlite_statement(const sqlite_statement&) = delete;
+	sqlite_statement& operator=(const sqlite_statement&) = delete;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
 	bool fetch() override;
@@ -52,6 +54,8 @@ class sqlite_adapter : public connection {
   public:
 	sqlite_adapter(const std::string& db_path, const std::string& user = {}, const std::string& password = {});
 	~sqlite_adapter() override;
+	sqlite_adapter(const sqlite_adapter&) = delete;
+	sqlite_adapter& operator=(const sqlite_adapter&) = delete;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
 	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;

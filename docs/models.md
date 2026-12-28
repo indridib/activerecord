@@ -537,6 +537,8 @@ user.save();  // throws ex::readonly
 
 This prevents accidental primary key corruption. On a new (unsaved) record the check does not apply, but the primary key is not written either: the insert leaves it out, and the record takes the key the database generates.
 
+**Do not set the key of a new record yourself.** If the database reports no generated key, for example for a MySQL table without `AUTO_INCREMENT`, the record keeps the key you set even if the inserted row has a different key, and a later `save()` or `destroy()` can reach another row. Discard such a record. PostgreSQL is not affected: the insert returns the key.
+
 ---
 
 ## Read-Only Mode

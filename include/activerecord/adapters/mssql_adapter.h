@@ -29,6 +29,8 @@ class mssql_statement : public statement {
   public:
 	explicit mssql_statement(SQLHDBC dbc, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~mssql_statement() override;
+	mssql_statement(const mssql_statement&) = delete;
+	mssql_statement& operator=(const mssql_statement&) = delete;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
 	bool fetch() override;
@@ -67,6 +69,8 @@ class mssql_adapter : public connection {
 				  const std::string& password, unsigned int port = 1433);
 
 	~mssql_adapter() override;
+	mssql_adapter(const mssql_adapter&) = delete;
+	mssql_adapter& operator=(const mssql_adapter&) = delete;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
 	std::string_view limit_order(bool distinct) const noexcept override;

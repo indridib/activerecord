@@ -205,11 +205,11 @@ Most differences are handled internally by the library. For reference:
 | Empty INSERT clause | `DEFAULT VALUES` | `() VALUES()` | `DEFAULT VALUES` | `DEFAULT VALUES` |
 | Datetime storage | INTEGER (Unix timestamp) | BIGINT (Unix timestamp) | BIGINT (Unix timestamp) | BIGINT (Unix timestamp) |
 | Native date/time columns | None (a DATETIME column stores the integer) | Read only | Read only | Read only |
-
-Dates are stored as integers on every adapter; see [Database Storage and Time Zones](attributes.md#database-storage-and-time-zones) for reading native columns and for time zones.
 | Auto-increment key | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGINT AUTO_INCREMENT` | `BIGSERIAL` | `BIGINT IDENTITY(1,1)` |
 | ORDER BY and LIMIT in UPDATE/DELETE | Throws on LIMIT; ORDER BY ignored | Yes | Throws on LIMIT; ORDER BY ignored | Throws on LIMIT; ORDER BY ignored |
 | OFFSET in UPDATE/DELETE | Throws | Throws | Throws | Throws |
+
+Dates are stored as integers on every adapter; see [Database Storage and Time Zones](attributes.md#database-storage-and-time-zones) for reading native columns and for time zones.
 
 A custom adapter can return the key from the INSERT itself: override `connection::insert_returning_sql()` to give the clause, and `statement::returned_key()` to read the key. Without them, models call `insert_id()`. An adapter that derives from `postgres_adapter` and wraps its statements in a class of its own must forward `returned_key()` to the wrapped statement; otherwise `save()` of a new record throws after the row is inserted. Rebuild custom adapters when you update the library.
 

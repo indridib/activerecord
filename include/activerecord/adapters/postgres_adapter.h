@@ -28,6 +28,8 @@ class postgres_statement : public statement {
   public:
 	explicit postgres_statement(PGconn* db);
 	~postgres_statement() override;
+	postgres_statement(const postgres_statement&) = delete;
+	postgres_statement& operator=(const postgres_statement&) = delete;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
 	bool fetch() override;
@@ -38,6 +40,7 @@ class postgres_statement : public statement {
 	attribute returned_key() override;
 
   private:
+	void reset() noexcept; // Frees the previous result, so that execute() can run again
 	static attribute field_as_attribute(PGresult* result, int row, int column);
 
 	PGconn* db_{ nullptr };			 // Non-owning pointer to database connection
@@ -57,6 +60,8 @@ class postgres_adapter : public connection {
 	postgres_adapter(const std::string& host, const std::string& user, const std::string& password,
 					 const std::string& database, unsigned int port = 5432);
 	~postgres_adapter() override;
+	postgres_adapter(const postgres_adapter&) = delete;
+	postgres_adapter& operator=(const postgres_adapter&) = delete;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
 	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;

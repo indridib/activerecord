@@ -68,6 +68,10 @@ mysql_statement::mysql_statement(MYSQL* db, std::shared_ptr<detail::transaction_
 	: statement(), db_(db), status_(std::move(status)) {}
 
 mysql_statement::~mysql_statement() {
+	reset();
+}
+
+void mysql_statement::reset() noexcept {
 	if (metadata_ != nullptr) {
 		mysql_free_result(metadata_);
 		metadata_ = nullptr;
@@ -76,10 +80,26 @@ mysql_statement::~mysql_statement() {
 		mysql_stmt_close(stmt_);
 		stmt_ = nullptr;
 	}
+	result_binds_.clear();
+	lengths_.clear();
+	buffers_.clear();
+	num_fields_ = 0;
+	has_result_ = false;
+	affected_rows_ = 0;
 }
 
 void mysql_statement::execute(const std::string& command, const attribute_vector& values) {
 	detail::require_usable(status_);
+	reset();
+	try {
+		run(command, values);
+	} catch (...) {
+		reset(); // an unread result would block the connection for as long as this statement is kept
+		throw;
+	}
+}
+
+void mysql_statement::run(const std::string& command, const attribute_vector& values) {
 	const bool in_transaction{ transaction_open(db_) };
 	const auto fail{ [&](std::string_view context) {
 		const std::string error{ std::string{ context } + mysql_stmt_error(stmt_) };
@@ -193,7 +213,6 @@ void mysql_statement::execute(const std::string& command, const attribute_vector
 	const std::uint64_t rows{ mysql_stmt_affected_rows(stmt_) };
 	affected_rows_ = (rows == std::numeric_limits<std::uint64_t>::max()) ? 0 : static_cast<std::size_t>(rows);
 	if (metadata_ != nullptr) {
-		has_result_ = true;
 		num_fields_ = mysql_num_fields(metadata_);
 
 		// Ask server to compute max_length for each column so we can size buffers better.
@@ -232,6 +251,7 @@ void mysql_statement::execute(const std::string& command, const attribute_vector
 			error += mysql_stmt_error(stmt_);
 			throw ex::activerecord(error);
 		}
+		has_result_ = true;
 	}
 }
 

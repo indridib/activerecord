@@ -211,13 +211,20 @@ attribute numeric_key(std::string_view text) {
 postgres_statement::postgres_statement(PGconn* db) : statement(), db_(db) {}
 
 postgres_statement::~postgres_statement() {
-	if (result_ != nullptr) {
-		PQclear(result_);
-		result_ = nullptr;
-	}
+	reset();
+}
+
+void postgres_statement::reset() noexcept {
+	PQclear(result_); // accepts null
+	result_ = nullptr;
+	current_row_ = -1;
+	num_rows_ = 0;
+	num_fields_ = 0;
+	affected_rows_ = 0;
 }
 
 void postgres_statement::execute(const std::string& command, const attribute_vector& values) {
+	reset();
 	if (values.empty()) {
 		result_ = PQexec(db_, command.c_str());
 	} else {
@@ -287,12 +294,10 @@ void postgres_statement::execute(const std::string& command, const attribute_vec
 		throw ex::activerecord(error);
 	}
 
-	current_row_ = -1;
 	num_rows_ = PQntuples(result_);
 	num_fields_ = PQnfields(result_);
 	const char* date_style{ PQparameterStatus(db_, "DateStyle") };
 	iso_dates_ = date_style != nullptr && std::string_view{ date_style }.starts_with("ISO");
-	affected_rows_ = 0;
 	if (const char* tuples = PQcmdTuples(result_); tuples != nullptr && tuples[0] != '\0') {
 		affected_rows_ = static_cast<std::size_t>(std::strtoull(tuples, nullptr, 10));
 	}

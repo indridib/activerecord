@@ -28,6 +28,8 @@ class mysql_statement : public statement {
   public:
 	explicit mysql_statement(MYSQL* db, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~mysql_statement() override;
+	mysql_statement(const mysql_statement&) = delete;
+	mysql_statement& operator=(const mysql_statement&) = delete;
 
 	void execute(const std::string& command, const attribute_vector& values) override;
 	bool fetch() override;
@@ -35,6 +37,8 @@ class mysql_statement : public statement {
 	std::size_t affected_rows() const noexcept override { return affected_rows_; }
 
   private:
+	void reset() noexcept; // Frees the previous result, so that execute() can run again
+	void run(const std::string& command, const attribute_vector& values); // execute() on a clean statement
 	static attribute field_as_attribute(MYSQL_RES* metadata, MYSQL_BIND* bind, unsigned long* lengths,
 										unsigned int column_index);
 
@@ -65,6 +69,8 @@ class mysql_adapter : public connection {
 	mysql_adapter(const std::string& host, const std::string& user, const std::string& password,
 				  const std::string& database, unsigned int port = 3306);
 	~mysql_adapter() override;
+	mysql_adapter(const mysql_adapter&) = delete;
+	mysql_adapter& operator=(const mysql_adapter&) = delete;
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
 	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;
