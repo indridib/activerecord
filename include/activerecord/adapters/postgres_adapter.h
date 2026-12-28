@@ -34,6 +34,9 @@ class postgres_statement : public statement {
 	void get_attributes(attribute_map& attributes) override;
 	std::size_t affected_rows() const noexcept override { return affected_rows_; }
 
+	/** An integer, or the server's exact text. Throws for key types that may not round-trip; see docs/adapters.md. */
+	attribute returned_key() override;
+
   private:
 	static attribute field_as_attribute(PGresult* result, int row, int column);
 
@@ -43,6 +46,7 @@ class postgres_statement : public statement {
 	int num_rows_{ 0 };				 // Total number of rows
 	int num_fields_{ 0 };			 // Number of columns
 	std::size_t affected_rows_{ 0 }; // Rows affected by last execute
+	bool iso_dates_{ false };		 // Whether the session's DateStyle was ISO when the result arrived
 };
 
 /**
@@ -56,6 +60,13 @@ class postgres_adapter : public connection {
 
 	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector& values = {}) override;
 	void limit(std::string& sql, std::int64_t offset, std::int64_t limit) const override;
+	std::string insert_returning_sql(std::string_view primary_key) const override;
+
+	/**
+	 * The last value this session took from any sequence (LASTVAL()), which need not be the last row's key.
+	 * If the session has used no sequence, returns 0 and aborts an open transaction. Models do not use it;
+	 * in raw SQL, prefer INSERT ... RETURNING.
+	 */
 	std::size_t insert_id() const override;
 	void begin_transaction() override;
 	void commit() override;

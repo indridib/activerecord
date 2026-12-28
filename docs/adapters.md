@@ -119,6 +119,26 @@ postgres://user:password@localhost/mydb
 ### Notes
 
 - Requires `libpq`.
+- **The key of a new row:** a model's INSERT ends with `RETURNING "id"` (its primary key name), so the record gets the key of its own row, also when a trigger inserts into other tables. See [Keys of new rows](#keys-of-new-rows).
+
+#### Keys of new rows
+
+| Key type | The record holds |
+|---|---|
+| `SMALLINT`, `INTEGER`, `BIGINT` | an integer |
+| `NUMERIC` | an integer if the value is whole and fits in 64 bits, otherwise its exact text |
+| `UUID`, `TEXT`, `VARCHAR`, `CHAR` | its text |
+| `DATE`, `TIMESTAMP`, `TIMESTAMPTZ` | its exact text, if the session's `DateStyle` is ISO (the default) |
+| anything else, such as `REAL`, `DOUBLE PRECISION`, enums, arrays and `CITEXT` | nothing: `save()` throws after the INSERT |
+
+This is what `save()` stores. A later SELECT reads the column as usual, for example `NUMERIC` as a `double`. A domain counts as its base type. The record does not notice a trigger that changes the key after the INSERT, and text keys assume that the connection keeps its client encoding, UTF-8.
+
+- **The user needs SELECT on the key column,** not only INSERT on the table. Without it the INSERT fails with "permission denied" and nothing is stored. Run `GRANT SELECT (id) ON posts TO app_user`, use a model without a primary key name (`model("posts", "")`), or insert with raw SQL. There is no setting to turn `RETURNING` off. A row-level security policy must also let the user see the new row.
+- **`save()` throws if no key comes back,** for example because a `BEFORE INSERT` trigger returned NULL. Old-style partitioning, where a trigger puts the row in a child table, does this. **The row may already be stored, so do not simply repeat the save:** that can store it twice. Look for the row first. The record counts as persisted but has no key, so it cannot be saved or destroyed. Discard it: the key member of a typed model may still show the value it had before the save. `after_create` and `after_save` do not run. Inside an `ar::transaction` the exception normally rolls the row back. Use declarative partitioning, which works, or raw SQL.
+- **A key type that is refused** (the last row of the table, or a date key with another `DateStyle`) makes `save()` throw in the same way. The row is stored, unless its transaction is rolled back. Use a model without a primary key name, or raw SQL.
+- **The key column must exist** under the model's primary key name.
+- **Views:** automatically updatable views work. A view with a rewrite rule needs a `RETURNING` list in the rule; otherwise PostgreSQL rejects the INSERT before storing anything.
+- **Raw SQL:** write `INSERT ... RETURNING id` and read the row. The adapter's `insert_id()` returns `LASTVAL()`, the last value the session took from *any* sequence, which can belong to another table. If the session has not used a sequence it returns 0, and inside a transaction the failed query aborts the transaction.
 
 ---
 
@@ -190,6 +210,8 @@ Dates are stored as integers on every adapter; see [Database Storage and Time Zo
 | Auto-increment key | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGINT AUTO_INCREMENT` | `BIGSERIAL` | `BIGINT IDENTITY(1,1)` |
 | ORDER BY and LIMIT in UPDATE/DELETE | Throws on LIMIT; ORDER BY ignored | Yes | Throws on LIMIT; ORDER BY ignored | Throws on LIMIT; ORDER BY ignored |
 | OFFSET in UPDATE/DELETE | Throws | Throws | Throws | Throws |
+
+A custom adapter can return the key from the INSERT itself: override `connection::insert_returning_sql()` to give the clause, and `statement::returned_key()` to read the key. Without them, models call `insert_id()`. An adapter that derives from `postgres_adapter` and wraps its statements in a class of its own must forward `returned_key()` to the wrapped statement; otherwise `save()` of a new record throws after the row is inserted. Rebuild custom adapters when you update the library.
 
 A custom adapter reports UPDATE/DELETE support through `accepts_limit_and_order_for_update_and_delete()`, which is `false` by default. Then a `limit()` on `delete_all()` throws instead of being dropped, so a bounded delete can never remove every matching row.
 

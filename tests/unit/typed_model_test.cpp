@@ -15,9 +15,12 @@
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 using namespace ar;
@@ -587,4 +590,92 @@ TEST_F(TypedModelTest, SaveRejectsVersionRaisedToMaximum) {
 	EXPECT_EQ(1, user.before_save_calls);
 	EXPECT_EQ(updated_at.as_date().timestamp(), user.attributes_.at("updated_at").as_date().timestamp());
 	EXPECT_EQ(0, connection_->calls);
+}
+
+// ==============================================================================
+// Keys returned by the INSERT itself
+// ==============================================================================
+
+namespace {
+
+class returning_typed_statement : public typed_test_statement {
+  public:
+	explicit returning_typed_statement(ar::attribute key)
+		: typed_test_statement(std::vector<attribute_map>{}), key_(std::move(key)) {}
+
+	ar::attribute returned_key() override { return key_; }
+
+  private:
+	ar::attribute key_{};
+};
+
+class returning_typed_connection : public typed_test_connection {
+  public:
+	std::string insert_returning_sql(std::string_view) const override { return " RETURNING id"; }
+};
+
+struct typed_unmapped_key : typed_model<typed_unmapped_key> {
+	static constexpr auto table_name{ "users" };
+	static constexpr auto primary_key{ "id" };
+
+	std::string name{};
+
+	static constexpr auto columns() { return ar::columns(ar::col<&typed_unmapped_key::name>("name")); }
+};
+
+struct typed_hooked : typed_model<typed_hooked> {
+	static constexpr auto table_name{ "users" };
+	static constexpr auto primary_key{ "id" };
+
+	std::int64_t id{};
+	std::string name{};
+	int success_hooks{ 0 };
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&typed_hooked::id>("id"), ar::col<&typed_hooked::name>("name"));
+	}
+
+	void after_create() { ++success_hooks; }
+	void after_save() { ++success_hooks; }
+};
+
+} // namespace
+
+TEST_F(TypedModelTest, ReturnedKeyWithoutAMemberIsKept) {
+	const auto connection{ std::make_shared<returning_typed_connection>() };
+	config::instance().set_connections({ { "default", connection } }, "default");
+	connection->queue(std::make_unique<returning_typed_statement>(ar::attribute{ "a-key" }));
+
+	typed_unmapped_key row;
+	row.name = "Ann";
+	EXPECT_TRUE(row.save());
+	EXPECT_EQ("a-key", row.get("id").as_string());
+}
+
+TEST_F(TypedModelTest, ReturnedKeyThatTheMemberCannotHoldThrowsBeforeTheHooks) {
+	const auto connection{ std::make_shared<returning_typed_connection>() };
+	config::instance().set_connections({ { "default", connection } }, "default");
+
+	typed_hooked good;
+	good.name = "Ann";
+	connection->queue(std::make_unique<returning_typed_statement>(ar::attribute{ 5 }));
+	EXPECT_TRUE(good.save());
+	EXPECT_EQ(5, good.id);
+	EXPECT_EQ(2, good.success_hooks);
+
+	typed_hooked text_key;
+	text_key.name = "Bob";
+	connection->queue(std::make_unique<returning_typed_statement>(ar::attribute{ "42" }));
+	EXPECT_THROW(text_key.save(), ex::activerecord);
+	EXPECT_EQ(0, text_key.success_hooks);
+	EXPECT_FALSE(text_key.is_new_record());
+	EXPECT_THROW(text_key.save(), ex::readonly);
+
+	// The plain test statement does not forward returned_key()
+	typed_hooked no_key;
+	no_key.id = 42;
+	no_key.name = "Cy";
+	EXPECT_THROW(no_key.save(), ex::activerecord);
+	EXPECT_EQ(0, no_key.success_hooks);
+	EXPECT_THROW(no_key.save(), ex::readonly);
 }

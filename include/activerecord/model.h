@@ -17,6 +17,7 @@
 #include <activerecord/errors.h>
 #include <activerecord/sql_builder.h>
 #include <cstdint>
+#include <exception>
 #include <format>
 #include <limits>
 #include <map>
@@ -657,7 +658,20 @@ class model {
 
 		sql_builder builder(connection_, table_name_);
 		builder.insert(names, values);
-		auto stmt{ connection_->query(builder.to_string(), builder.get_bind_values()) };
+		const std::string returning{ insert_returning_sql() };
+		const std::string key{ primary_key_ }; // made first: nothing may fail between the INSERT and erase(key)
+		auto stmt{ connection_->query(builder.to_string() + returning, builder.get_bind_values()) };
+
+		if (primary_key_.empty()) {
+			new_record_ = false;
+			return true;
+		}
+		if (!returning.empty()) {
+			new_record_ = false;
+			attributes_.erase(key); // never sent to the database, so it can only name another row
+			store_returned_key(*stmt, key);
+			return true;
+		}
 
 		const std::size_t id{ connection_->insert_id() };
 		new_record_ = false;
@@ -669,6 +683,28 @@ class model {
 		}
 
 		return true;
+	}
+
+	/** The clause that makes this model's INSERT return its key; empty if insert_id() is used, or no key at all. */
+	std::string insert_returning_sql() const {
+		return primary_key_.empty() ? std::string{} : connection_->insert_returning_sql(primary_key_);
+	}
+
+	/** For errors after an INSERT that ran: repeating the save could store the row twice. */
+	[[noreturn]] void throw_inserted_without_key(std::string_view reason) const {
+		throw ex::activerecord("{}: the INSERT ran, so the row may already be stored; do not repeat the save. {}",
+							   table_name_, reason);
+	}
+
+	/** Stores the new row's key, not marked dirty. */
+	void store_returned_key(statement& stmt, const std::string& key) {
+		try {
+			attributes_[key] = stmt.returned_key();
+		} catch (const std::exception& e) {
+			throw_inserted_without_key(e.what());
+		} catch (...) {
+			throw_inserted_without_key("The adapter failed to read the key");
+		}
 	}
 
 	/**

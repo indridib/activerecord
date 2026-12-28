@@ -12,8 +12,13 @@
 #include <activerecord/config.h>
 #include <activerecord/model.h>
 #include <cstdint>
+#include <format>
 #include <gtest/gtest.h>
 #include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <utility>
 
 using namespace ar;
 
@@ -680,6 +685,167 @@ TEST_F(ModelTest, InsertIdAboveInt64MaxThrowsAndLeavesTheRecordPersisted) {
 	EXPECT_THROW(m.save(), ex::activerecord);
 	EXPECT_FALSE(m.is_new_record());
 	EXPECT_FALSE(m.attributes_.contains("id"));
+}
+
+// ==============================================================================
+// Keys returned by the INSERT itself
+// ==============================================================================
+
+namespace {
+
+// Returns a fixed key, or throws if it is null
+class returning_statement : public statement {
+  public:
+	explicit returning_statement(attribute key) : key_(std::move(key)) {}
+
+	void execute(const std::string&, const attribute_vector&) override {}
+
+	attribute returned_key() override {
+		if (key_.is_null()) {
+			throw ex::activerecord("no key came back");
+		}
+		return key_;
+	}
+
+  private:
+	attribute key_{};
+};
+
+// Wraps a statement, as a logging adapter would, with or without passing returned_key() on
+class wrapping_statement : public statement {
+  public:
+	wrapping_statement(std::unique_ptr<statement> inner, bool forward) : inner_(std::move(inner)), forward_(forward) {}
+
+	void execute(const std::string&, const attribute_vector&) override {}
+	attribute returned_key() override { return forward_ ? inner_->returned_key() : statement::returned_key(); }
+
+  private:
+	std::unique_ptr<statement> inner_{};
+	bool forward_{ true };
+};
+
+class returning_connection : public mock_connection {
+  public:
+	explicit returning_connection(attribute key, bool forward = true) : key_(std::move(key)), forward_(forward) {}
+
+	std::unique_ptr<statement> query(const std::string& sql, const attribute_vector&) override {
+		last_sql = sql;
+		return std::make_unique<wrapping_statement>(std::make_unique<returning_statement>(key_), forward_);
+	}
+
+	std::string insert_returning_sql(std::string_view primary_key) const override {
+		return std::format(" RETURNING <{}>", primary_key);
+	}
+
+	std::size_t insert_id() const override {
+		++insert_id_calls;
+		return 7;
+	}
+
+	std::string last_sql{};
+	mutable int insert_id_calls{ 0 };
+
+  private:
+	attribute key_{};
+	bool forward_{ true };
+};
+
+// A custom adapter may throw anything
+class odd_error_connection : public returning_connection {
+  public:
+	odd_error_connection() : returning_connection(attribute{ 1 }) {}
+
+	std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override {
+		class odd_error_statement : public one_row_statement {
+		  public:
+			attribute returned_key() override { throw 1; }
+		};
+		return std::make_unique<odd_error_statement>();
+	}
+};
+
+template <class Connection> std::shared_ptr<Connection> use_connection(std::shared_ptr<Connection> connection) {
+	config::instance().set_connections({ { "default", connection } }, "default");
+	return connection;
+}
+
+} // namespace
+
+TEST_F(ModelTest, InsertStoresTheReturnedKeyAndNotTheInsertId) {
+	const auto connection{ use_connection(std::make_shared<returning_connection>(attribute{ "a-key" })) };
+	TestModel m;
+	m.set("id", 42);
+	m.set("name", "Alice");
+	EXPECT_TRUE(m.save());
+	EXPECT_EQ("INSERT INTO `test_table`(`name`) VALUES(?) RETURNING <id>", connection->last_sql);
+	EXPECT_EQ("a-key", m.get("id").as_string());
+	EXPECT_FALSE(m.is_dirty());
+	EXPECT_EQ(0, connection->insert_id_calls);
+}
+
+TEST_F(ModelTest, InsertWithoutAReturnedKeyLeavesAPersistedRecordWithNoKey) {
+	for (const auto& connection :
+		 { std::make_shared<returning_connection>(attribute{}),
+		   std::make_shared<returning_connection>(attribute{ 1 }, false),
+		   std::shared_ptr<returning_connection>{ std::make_shared<odd_error_connection>() } }) {
+		use_connection(connection);
+		TestModel m;
+		m.set("id", 42);
+		m.set("name", "Alice");
+		try {
+			m.save();
+			ADD_FAILURE() << "save() did not throw";
+		} catch (const ex::activerecord& e) {
+			EXPECT_TRUE(std::string_view{ e.what() }.contains("do not repeat the save")) << e.what();
+		}
+		EXPECT_FALSE(m.is_new_record());
+		EXPECT_FALSE(m.attributes_.contains("id"));
+		EXPECT_THROW(m.save(), ex::attribute_not_found);
+		EXPECT_THROW(m.destroy(), ex::attribute_not_found);
+		EXPECT_EQ(0, connection->insert_id_calls);
+	}
+}
+
+TEST_F(ModelTest, RejectedInsertKeepsTheRecordAsItWas) {
+	class rejecting_connection : public returning_connection {
+	  public:
+		rejecting_connection() : returning_connection(attribute{ 1 }) {}
+
+		std::unique_ptr<statement> query(const std::string&, const attribute_vector&) override {
+			throw ex::activerecord("rejected");
+		}
+	};
+	use_connection(std::make_shared<rejecting_connection>());
+	TestModel m;
+	m.set("id", 42);
+	m.set("name", "Alice");
+	EXPECT_THROW(m.save(), ex::activerecord);
+	EXPECT_TRUE(m.is_new_record());
+	EXPECT_EQ(42, m.get("id").as_integer());
+}
+
+TEST_F(ModelTest, InsertWithoutAPrimaryKeyNameAsksForNoKey) {
+	const auto connection{ use_connection(std::make_shared<returning_connection>(attribute{ 1 })) };
+	UidModel m{ "" };
+	m.set("name", "Alice");
+	EXPECT_TRUE(m.save());
+	EXPECT_EQ("INSERT INTO `accounts`(`name`) VALUES(?)", connection->last_sql);
+	EXPECT_EQ(0, connection->insert_id_calls);
+	EXPECT_FALSE(m.attributes_.contains(""));
+
+	use_insert_id(7);
+	UidModel other{ "" };
+	other.set("name", "Alice");
+	EXPECT_TRUE(other.save());
+	EXPECT_FALSE(other.attributes_.contains(""));
+}
+
+TEST_F(ModelTest, InsertSqlIsUnchangedWithoutAReturningClause) {
+	const auto connection{ use_connection(std::make_shared<recording_connection>()) };
+	TestModel m;
+	m.set("name", "Alice");
+	EXPECT_TRUE(m.save());
+	EXPECT_EQ("INSERT INTO `test_table`(`name`) VALUES(?)", connection->last_sql);
 }
 
 // ==============================================================================

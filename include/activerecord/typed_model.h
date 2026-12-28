@@ -17,6 +17,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <optional>
 #include <string>
@@ -399,6 +400,7 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 		// Pull adapter/model-managed values (e.g. insert id, timestamps, version) back into typed members
 		sync_from_attributes();
 		if (creating) {
+			check_returned_key();
 			run_hook<hook::after_create>();
 		} else {
 			run_hook<hook::after_update>();
@@ -481,6 +483,21 @@ template <class T, bool TrackRecordMetadata = true> class typed_model : public m
 		if (snapshot == snapshot_.end() || !detail::attribute_equal(snapshot->second, next_value)) {
 			attributes_[column_name] = next_value;
 			flag_dirty(column_name);
+		}
+	}
+
+	/** Throws if the key member cannot hold the key that the INSERT returned, such as an integer member for a UUID. */
+	void check_returned_key() const {
+		if (this->insert_returning_sql().empty()) {
+			return;
+		}
+		const std::string key{ get_primary_key() };
+		const auto returned = attributes_.find(key);
+		const auto member = snapshot_.find(key);
+		if (returned != attributes_.end() && member != snapshot_.end() &&
+			!detail::attribute_equal(returned->second, member->second)) {
+			this->throw_inserted_without_key(
+				std::format("The member for \"{}\" cannot hold its key {}", key, returned->second.to_string()));
 		}
 	}
 

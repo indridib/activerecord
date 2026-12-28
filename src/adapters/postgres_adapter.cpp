@@ -14,6 +14,7 @@
 #include <activerecord/adapters/postgres_adapter.h>
 #include <activerecord/schema.h>
 #include <cctype>
+#include <charconv>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -21,6 +22,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 namespace ar {
 
@@ -185,6 +187,21 @@ std::string convert_placeholders_to_postgres(std::string_view sql) {
 
 	return out;
 }
+
+// A whole number that fits 64 bits, with or without zero decimals ("42", "42.00"), as an integer; else the text
+attribute numeric_key(std::string_view text) {
+	std::string_view whole{ text };
+	if (const auto point{ text.find('.') };
+		point != std::string_view::npos && text.find_first_not_of('0', point + 1) == std::string_view::npos) {
+		whole = text.substr(0, point);
+	}
+	std::int64_t value{ 0 };
+	const auto [end, ec] = std::from_chars(whole.data(), whole.data() + whole.size(), value);
+	if (ec == std::errc{} && end == whole.data() + whole.size()) {
+		return { value };
+	}
+	return { std::string{ text } };
+}
 } // namespace
 
 // ============================================================================
@@ -273,6 +290,8 @@ void postgres_statement::execute(const std::string& command, const attribute_vec
 	current_row_ = -1;
 	num_rows_ = PQntuples(result_);
 	num_fields_ = PQnfields(result_);
+	const char* date_style{ PQparameterStatus(db_, "DateStyle") };
+	iso_dates_ = date_style != nullptr && std::string_view{ date_style }.starts_with("ISO");
 	affected_rows_ = 0;
 	if (const char* tuples = PQcmdTuples(result_); tuples != nullptr && tuples[0] != '\0') {
 		affected_rows_ = static_cast<std::size_t>(std::strtoull(tuples, nullptr, 10));
@@ -296,6 +315,42 @@ void postgres_statement::get_attributes(attribute_map& attributes) {
 	for (int i = 0; i < num_fields_; ++i) {
 		std::string column_name{ PQfname(result_, i) };
 		attributes.emplace(column_name, field_as_attribute(result_, current_row_, i));
+	}
+}
+
+attribute postgres_statement::returned_key() {
+	if (result_ == nullptr || num_rows_ != 1 || num_fields_ != 1 || PQgetisnull(result_, 0, 0) != 0) {
+		throw ex::activerecord("PostgreSQL did not return exactly one key. A trigger may have suppressed or "
+							   "redirected the row");
+	}
+	const char* text{ PQgetvalue(result_, 0, 0) };
+	const Oid type{ PQftype(result_, 0) };
+
+	// Only types whose text identifies the same value when it is sent back. Floating point is left out: with a
+	// low extra_float_digits the server rounds it, and the key could match a neighboring row.
+	switch (type) {
+	case 20:   // INT8OID
+	case 21:   // INT2OID
+	case 23:   // INT4OID
+	case 1700: // NUMERICOID
+		return numeric_key(text);
+
+	case 1082: // DATEOID
+	case 1114: // TIMESTAMPOID
+	case 1184: // TIMESTAMPTZOID
+		if (!iso_dates_) {
+			throw ex::activerecord("A date or timestamp key needs the ISO DateStyle");
+		}
+		return { std::string{ text } };
+
+	case 25:   // TEXTOID
+	case 1042: // BPCHAROID
+	case 1043: // VARCHAROID
+	case 2950: // UUIDOID
+		return { std::string{ text } };
+
+	default:
+		throw ex::activerecord("PostgreSQL type {} is not supported for a model's key", type);
 	}
 }
 
@@ -377,6 +432,10 @@ void postgres_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t
 	if (offset >= 0) {
 		sql += " OFFSET " + std::to_string(offset);
 	}
+}
+
+std::string postgres_adapter::insert_returning_sql(std::string_view primary_key) const {
+	return std::format(" RETURNING {}", escape(primary_key));
 }
 
 std::size_t postgres_adapter::insert_id() const {

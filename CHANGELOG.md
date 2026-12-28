@@ -11,6 +11,8 @@
 - SQL Server: a connection destroyed with an open transaction kept its locks, so other connections waited. It now attempts a rollback first.
 - SQLite: an error in the middle of a result looked like its end, so callers got only part of the rows. `fetch()` now throws. Calling `fetch()` again after the end no longer runs the statement again, which repeated an INSERT.
 - SQL Server: a query with a limit or offset (also `first()`) and no `order()` failed if the words `ORDER BY` appeared elsewhere in it, as in `select("id, ROW_NUMBER() OVER (ORDER BY id) AS n")`, or if it used `distinct()`.
+- PostgreSQL: a saved record could get the wrong id. The library read the last value of *any* sequence in the session, so a trigger that inserted into another table, or a key without a sequence such as `UUID DEFAULT gen_random_uuid()`, gave the record another table's number, and a later `save()` or `destroy()` could then change or delete another row. If the session had not used a sequence, the lookup failed and aborted an open transaction. The INSERT now returns the key itself (`RETURNING`), which also saves a query for each new record. See [Keys of new rows](docs/adapters.md#keys-of-new-rows).
+- A model without a primary key name could get an attribute with an empty name after an insert. It no longer asks for an id.
 - The documentation advised reloading a record after its insert was rolled back. Discard it instead; see [Callbacks](docs/models.md#callbacks).
 
 ### Changed
@@ -21,7 +23,14 @@
   - `std::move(q).where(...)` now moves the query out of `q`.
 - Code that relied on the transaction behavior fixed above now gets `ar::ex::activerecord`: a second begin (on MySQL also as a way to commit the first transaction), a commit after a detected server rollback, a PostgreSQL `commit()` with no open transaction, and a SQLite result cut short by an error.
 - `mssql_adapter::limit()` no longer adds a missing `ORDER BY`; `query<T>` and `sql_builder` do. Code that calls it directly must write its own. On SQL Server an `ORDER BY` written into `where()`, `having()` or `group()` text no longer counts as the query's order when there is a limit or offset: use `order()`.
-- `ar::connection` and the built-in adapter classes changed size, so programs must be recompiled.
+- PostgreSQL: saving a new record now needs more than a successful INSERT. See [Keys of new rows](docs/adapters.md#keys-of-new-rows) for each case:
+  - The database user needs SELECT on the primary key column. Otherwise the INSERT fails and nothing is stored: run `GRANT SELECT (id)`, or use a model without a primary key name. A row-level security policy must let the user see the new row.
+  - `save()` throws if no key comes back, as with old-style partitioning or another `BEFORE INSERT` trigger that returns NULL. **The row may already be stored, so do not simply repeat the save.** Use declarative partitioning or raw SQL.
+  - The key column must exist under the model's primary key name, and a view with a rewrite rule needs `RETURNING` in the rule.
+  - A key that is not an integer now gets its real value: text for `UUID` and text keys, exact text for dates and for `NUMERIC` values that are not whole 64-bit numbers. Floating-point, enum, array and extension types such as `CITEXT`, and dates when `DateStyle` is not ISO, make `save()` throw after the row is stored.
+  - A typed model's key member must match the key: an integer member with a `UUID` or `TEXT` key throws at the first `save()`, after the row is stored. An integer member with a `TEXT` key filled from a sequence worked before; change it to `std::string`.
+- New virtual functions `connection::insert_returning_sql()` and `statement::returned_key()`. Custom adapters compile and work unchanged, except one that derives from `postgres_adapter` and wraps its statements: it must forward `returned_key()`.
+- `ar::connection`, `ar::statement` and the built-in adapter classes changed their layout, so programs must be recompiled.
 
 ## 1.0.1, 2026-12-16
 

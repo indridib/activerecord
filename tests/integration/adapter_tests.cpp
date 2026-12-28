@@ -15,7 +15,14 @@
 #include <activerecord/config.h>
 #include <activerecord/model.h>
 #include <activerecord/sql_builder.h>
+#include <activerecord/transaction.h>
+#include <activerecord/typed_model.h>
+#include <cstdint>
+#include <format>
 #include <gtest/gtest.h>
+#include <memory>
+#include <string>
+#include <string_view>
 
 using namespace ar;
 using namespace ar::test;
@@ -254,7 +261,367 @@ TEST_F(MssqlInsertIdTest, IgnoresTriggerIdentity) {
 #endif
 
 // ==============================================================================
+// PostgreSQL: a saved record holds the key that its own INSERT returned
+// ==============================================================================
+
+namespace {
+
+class KeyRow : public model {
+  public:
+	static const char* st_table_name() { return "key_rows"; }
+	static const char* st_primary_key() { return "id"; }
+
+	KeyRow() : model(st_table_name(), st_primary_key()) {}
+
+	using model::attributes_;
+};
+
+class KeylessRow : public model {
+  public:
+	KeylessRow() : model("key_rows", "") {}
+
+	using model::attributes_;
+};
+
+template <class Key> struct TypedKeyRow : typed_model<TypedKeyRow<Key>> {
+	static constexpr auto table_name{ "key_rows" };
+	static constexpr auto primary_key{ "id" };
+
+	Key id{};
+	std::string name{};
+	int success_hooks{ 0 };
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&TypedKeyRow::id>("id"), ar::col<&TypedKeyRow::name>("name"));
+	}
+
+	void after_create() { ++success_hooks; }
+	void after_save() { ++success_hooks; }
+};
+
+class PostgresInsertKeyTest : public AdapterTest {
+  protected:
+	struct key_case {
+		const char* type{ "" };
+		const char* key{ "" };
+		const char* neighbor{ "" };
+	};
+
+	table_list table_definitions(AdapterType /*type*/) const override { return {}; }
+
+	void SetUp() override {
+		AdapterTest::SetUp();
+		if (HasFatalFailure()) {
+			return;
+		}
+		drop_all();
+		adapter_->query("CREATE SEQUENCE key_seq");
+	}
+
+	void TearDown() override {
+		if (adapter_) {
+			drop_all();
+		}
+		AdapterTest::TearDown();
+	}
+
+	void create_rows(std::string_view key) const {
+		adapter_->query(std::format("CREATE TABLE key_rows (id {} PRIMARY KEY, name TEXT)", key));
+	}
+
+	void add_trigger(std::string_view when, std::string_view body) const {
+		adapter_->query(
+			std::format("CREATE FUNCTION key_trigger() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN {} END $$", body));
+		adapter_->query(
+			std::format("CREATE TRIGGER t {} INSERT ON key_rows FOR EACH ROW EXECUTE FUNCTION key_trigger()", when));
+	}
+
+	void insert_raw(std::string_view key, std::string_view name) const {
+		adapter_->query(std::format("INSERT INTO key_rows (id, name) VALUES ('{}', '{}')", key, name));
+	}
+
+	attribute value(const std::string& sql) const {
+		const auto stmt{ adapter_->query(sql) };
+		attribute_map row;
+		if (stmt->fetch()) {
+			stmt->get_attributes(row);
+		}
+		return row.contains("v") ? row.at("v") : attribute{};
+	}
+
+	// Stored name of the row with this key, or "" if there is none
+	std::string name_of(std::string_view key) const {
+		const attribute name{ value(std::format("SELECT name AS v FROM key_rows WHERE id = '{}'", key)) };
+		return name.is_null() ? "" : name.as_string();
+	}
+
+	std::int64_t rows() const { return value("SELECT COUNT(*) AS v FROM key_rows").as_integer(); }
+
+	// Changes and deletes a new record; each must reach its own row and leave the neighbor alone
+	void expect_only_own_row(const key_case& c) const {
+		SCOPED_TRACE(c.key);
+		KeyRow row;
+		row.set("name", "new");
+		ASSERT_TRUE(row.save());
+		row.set("name", "changed");
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ("changed", name_of(c.key));
+		EXPECT_EQ("neighbor", name_of(c.neighbor));
+		EXPECT_TRUE(row.destroy());
+		EXPECT_EQ("", name_of(c.key));
+		EXPECT_EQ("neighbor", name_of(c.neighbor));
+	}
+
+	template <class Row> static void expect_save_warns(Row& row) {
+		try {
+			row.save();
+			ADD_FAILURE() << "save() did not throw";
+		} catch (const ex::activerecord& e) {
+			const std::string_view message{ e.what() };
+			EXPECT_TRUE(message.contains("may already be stored")) << message;
+			EXPECT_TRUE(message.contains("do not repeat")) << message;
+		}
+		EXPECT_FALSE(row.is_new_record());
+	}
+
+	// The row is stored, but the record has no key and cannot reach any row
+	void expect_key_refused() const {
+		KeyRow row;
+		row.set("name", "new");
+		expect_save_warns(row);
+		EXPECT_FALSE(row.attributes_.contains("id"));
+		row.set("name", "changed");
+		EXPECT_ANY_THROW(row.save());
+		EXPECT_ANY_THROW(row.destroy());
+		EXPECT_EQ(2, rows());
+		EXPECT_EQ(0, value("SELECT COUNT(*) AS v FROM key_rows WHERE name = 'changed'").as_integer());
+	}
+
+  private:
+	void drop_all() const {
+		adapter_->query("DROP TABLE IF EXISTS key_rows");
+		adapter_->query("DROP TABLE IF EXISTS key_audit");
+		adapter_->query("DROP FUNCTION IF EXISTS key_trigger()");
+		adapter_->query("DROP SEQUENCE IF EXISTS key_seq");
+		adapter_->query("DROP TYPE IF EXISTS key_enum");
+	}
+};
+
+} // namespace
+
+TEST_P(PostgresInsertKeyTest, IgnoresSequenceUsedByTrigger) {
+	create_rows("BIGSERIAL");
+	insert_raw("1000", "neighbor");
+	adapter_->query("CREATE TABLE key_audit (id BIGSERIAL PRIMARY KEY, row_id BIGINT)");
+	adapter_->query("ALTER SEQUENCE key_audit_id_seq RESTART 1000");
+	add_trigger("AFTER", "INSERT INTO key_audit (row_id) VALUES (NEW.id); RETURN NEW;");
+
+	KeyRow row;
+	row.set("name", "new");
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ(1, row.get("id").as_integer());
+	row.set("name", "changed");
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ("changed", name_of("1"));
+	EXPECT_EQ("neighbor", name_of("1000"));
+}
+
+TEST_P(PostgresInsertKeyTest, UuidKeyInTransactionOnNewConnection) {
+	create_rows("UUID DEFAULT gen_random_uuid()");
+	config::instance().set_connections({ { "default", create_connection(adapter_type()) } }, "default");
+	KeyRow row;
+	row.set("name", "new");
+	{
+		transaction tx;
+		ASSERT_TRUE(row.save());
+		ASSERT_NO_THROW(tx.commit());
+	}
+	const std::string key{ row.get("id").as_string() };
+	EXPECT_EQ(36U, key.size());
+	EXPECT_EQ("new", name_of(key));
+
+	row.set("name", "changed");
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ("changed", name_of(key));
+	EXPECT_TRUE(row.destroy());
+	EXPECT_EQ(0, rows());
+}
+
+TEST_P(PostgresInsertKeyTest, UuidKeyAfterAnotherSequenceWasUsed) {
+	create_rows("UUID DEFAULT gen_random_uuid()");
+	adapter_->query("SELECT nextval('key_seq')");
+	KeyRow row;
+	row.set("name", "new");
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ("new", name_of(row.get("id").to_string()));
+}
+
+TEST_P(PostgresInsertKeyTest, KeylessModelInTransactionOnNewConnection) {
+	create_rows("UUID DEFAULT gen_random_uuid()");
+	config::instance().set_connections({ { "default", create_connection(adapter_type()) } }, "default");
+	KeylessRow row;
+	row.set("name", "new");
+	{
+		transaction tx;
+		ASSERT_TRUE(row.save());
+		ASSERT_NO_THROW(tx.commit());
+	}
+	EXPECT_EQ(1, rows());
+	EXPECT_FALSE(row.attributes_.contains(""));
+}
+
+TEST_P(PostgresInsertKeyTest, SuppressedInsertThrowsAndKeepsNoKey) {
+	create_rows("BIGSERIAL");
+	insert_raw("42", "neighbor");
+	add_trigger("BEFORE", "RETURN NULL;");
+
+	KeyRow classic;
+	classic.set("id", 42);
+	classic.set("name", "new");
+	expect_save_warns(classic);
+	classic.set("name", "changed");
+	EXPECT_ANY_THROW(classic.save());
+	EXPECT_ANY_THROW(classic.destroy());
+
+	TypedKeyRow<std::int64_t> typed;
+	typed.id = 42;
+	typed.name = "new";
+	expect_save_warns(typed);
+	EXPECT_EQ(0, typed.success_hooks);
+	typed.name = "changed";
+	EXPECT_THROW(typed.save(), ex::readonly);
+	EXPECT_ANY_THROW(typed.destroy());
+
+	EXPECT_EQ("neighbor", name_of("42"));
+	EXPECT_EQ(1, rows());
+}
+
+TEST_P(PostgresInsertKeyTest, ExactKeysReachOnlyTheirOwnRow) {
+	for (const key_case& c : {
+			 key_case{ "NUMERIC", "1.00000000000000001", "1" },
+			 key_case{ "NUMERIC", "9007199254740993", "9007199254740992" },
+			 key_case{ "NUMERIC", "-9007199254740993", "-9007199254740992" },
+			 key_case{ "NUMERIC", "9223372036854775808", "9223372036854775807" },
+			 key_case{ "NUMERIC", "1e400", "1" },
+			 key_case{ "BIGINT", "0", "1" },
+			 key_case{ "BIGINT", "-9223372036854775808", "-9223372036854775807" },
+			 key_case{ "SMALLINT", "-7", "7" },
+			 key_case{ "TIMESTAMPTZ", "2026-01-02 03:04:05.123456+00", "2026-01-02 03:04:05.123457+00" },
+			 key_case{ "TIMESTAMP", "2026-01-02 03:04:05.1", "2026-01-02 03:04:05" },
+			 key_case{ "DATE", "1900-01-01", "1900-01-02" },
+			 key_case{ "VARCHAR(20)", "42", "042" },
+			 key_case{ "CHAR(5)", "ab", "abc" },
+		 }) {
+		create_rows(std::format("{} DEFAULT '{}'", c.type, c.key));
+		insert_raw(c.neighbor, "neighbor");
+		expect_only_own_row(c);
+		adapter_->query("DROP TABLE key_rows");
+	}
+}
+
+TEST_P(PostgresInsertKeyTest, KeysThatMayNotRoundTripAreRefused) {
+	adapter_->query("SET extra_float_digits = 0");
+	adapter_->query("SET DateStyle = 'SQL, DMY'");
+	adapter_->query("CREATE TYPE key_enum AS ENUM ('a', 'b')");
+	for (const key_case& c : {
+			 key_case{ "FLOAT8", "0.30000000000000004", "0.3" },
+			 key_case{ "FLOAT8[]", "{0.30000000000000004}", "{0.3}" },
+			 key_case{ "DATE", "2026-01-02", "2026-02-01" },
+			 key_case{ "TIMESTAMPTZ", "2026-01-02 03:04:05+00", "2026-02-01 03:04:05+00" },
+			 key_case{ "key_enum", "a", "b" },
+		 }) {
+		SCOPED_TRACE(c.type);
+		create_rows(std::format("{} DEFAULT '{}'", c.type, c.key));
+		insert_raw(c.neighbor, "neighbor");
+		expect_key_refused();
+		EXPECT_EQ("neighbor", name_of(c.neighbor));
+		adapter_->query("DROP TABLE key_rows");
+	}
+}
+
+TEST_P(PostgresInsertKeyTest, SelectOnTheKeyColumnIsRequired) {
+	create_rows("BIGSERIAL");
+	adapter_->query("REVOKE SELECT ON key_rows FROM CURRENT_USER");
+	KeyRow row;
+	row.set("name", "new");
+	try {
+		row.save();
+		ADD_FAILURE() << "save() did not throw";
+	} catch (const ex::activerecord& e) {
+		EXPECT_TRUE(std::string_view{ e.what() }.contains("permission denied")) << e.what();
+	}
+	EXPECT_TRUE(row.is_new_record());
+
+	adapter_->query("GRANT SELECT (id) ON key_rows TO CURRENT_USER");
+	EXPECT_TRUE(row.save());
+	adapter_->query("GRANT SELECT ON key_rows TO CURRENT_USER");
+	EXPECT_EQ(1, rows());
+	EXPECT_EQ("new", name_of(row.get("id").to_string()));
+}
+
+TEST_P(PostgresInsertKeyTest, TypedKeyMemberOfTheWrongKindThrowsBeforeTheHooks) {
+	const auto expect_refused = [this]<class Key>(std::string_view type, TypedKeyRow<Key> row) {
+		SCOPED_TRACE(type);
+		create_rows(type);
+		row.name = "new";
+		expect_save_warns(row);
+		EXPECT_EQ(0, row.success_hooks);
+		EXPECT_EQ(1, rows());
+		adapter_->query("DROP TABLE key_rows");
+	};
+	expect_refused("UUID DEFAULT '42345678-1234-1234-1234-123456789012'", TypedKeyRow<std::int64_t>{});
+	expect_refused("TEXT DEFAULT '42'", TypedKeyRow<std::int64_t>{});
+	expect_refused("BIGSERIAL", TypedKeyRow<std::string>{});
+}
+
+TEST_P(PostgresInsertKeyTest, TypedKeyMemberOfTheRightKindSavesTwice) {
+	const auto expect_saved = [this]<class Key>(std::string_view type, TypedKeyRow<Key> row) {
+		SCOPED_TRACE(type);
+		create_rows(type);
+		row.name = "new";
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ(2, row.success_hooks);
+		row.name = "changed";
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ("changed", name_of(std::format("{}", row.id)));
+		adapter_->query("DROP TABLE key_rows");
+	};
+	expect_saved("UUID DEFAULT gen_random_uuid()", TypedKeyRow<std::string>{});
+	expect_saved("TEXT DEFAULT nextval('key_seq')::text", TypedKeyRow<std::string>{});
+	expect_saved("NUMERIC(12,2) DEFAULT nextval('key_seq')", TypedKeyRow<std::int64_t>{});
+	expect_saved("BIGSERIAL", TypedKeyRow<std::int64_t>{});
+}
+
+TEST_P(PostgresInsertKeyTest, DateKeyUsesTheDateStyleOfItsOwnResult) {
+	auto conn{ create_connection(adapter_type()) };
+	const std::string sql{ "SELECT DATE '2026-01-02' AS id" };
+	conn->query("SET DateStyle = 'SQL, DMY'");
+	const auto other_style{ conn->query(sql) };
+	conn->query("SET DateStyle = 'ISO'");
+	EXPECT_THROW(other_style->returned_key(), ex::activerecord);
+
+	const auto iso_style{ conn->query(sql) };
+	conn->query("SET DateStyle = 'SQL, DMY'");
+	EXPECT_EQ("2026-01-02", iso_style->returned_key().as_string());
+	conn.reset();
+	EXPECT_EQ("2026-01-02", iso_style->returned_key().as_string());
+}
+
+TEST_P(PostgresInsertKeyTest, ReturnedKeyNeedsExactlyOneValue) {
+	EXPECT_EQ(7, adapter_->query("SELECT 7 AS id")->returned_key().as_integer());
+	for (const char* sql : { "SELECT 7 AS id WHERE false", "SELECT NULL::BIGINT AS id", "SELECT 7 AS id, 8 AS other",
+							 "SELECT generate_series(1, 2) AS id", "SET DateStyle = 'ISO'" }) {
+		EXPECT_THROW(adapter_->query(sql)->returned_key(), ex::activerecord) << sql;
+	}
+}
+
+// ==============================================================================
 // Test Instantiation
 // ==============================================================================
 
 INSTANTIATE_TEST_SUITE_P(AllAdapters, DatabaseAdapterTest, ::testing::ValuesIn(enabled_adapters()), adapter_param_name);
+#ifdef AR_POSTGRES
+INSTANTIATE_TEST_SUITE_P(AllAdapters, PostgresInsertKeyTest, ::testing::Values(AdapterType::PostgreSQL),
+						 adapter_param_name);
+#endif
+GTEST_ALLOW_UNINSTANTIATED_PARAMETERIZED_TEST(PostgresInsertKeyTest);

@@ -69,6 +69,12 @@ class statement {
 	virtual std::size_t affected_rows() const noexcept { return 0; }
 
 	virtual void get_attributes(attribute_map&) {}
+
+	/**
+	 * The key returned by an INSERT with connection::insert_returning_sql(). Throws unless there is exactly one,
+	 * in a form that can be sent back without loss. A statement that wraps another one must forward this.
+	 */
+	virtual attribute returned_key() { throw ex::activerecord("This adapter does not return keys from an INSERT"); }
 };
 
 /**
@@ -239,6 +245,13 @@ class connection {
 	 * Empty (the default) if this database needs none.
 	 */
 	virtual std::string_view limit_order(bool /*distinct*/) const noexcept { return {}; }
+
+	/**
+	 * Appended to a model's INSERT so that it returns the new row's key, e.g. ` RETURNING "id"`; the model then
+	 * calls statement::returned_key(). Empty (the default): the model calls insert_id() instead. Not used for a
+	 * model without a primary key name.
+	 */
+	virtual std::string insert_returning_sql(std::string_view /*primary_key*/) const { return {}; }
 
 	/**
 	 * Adds a limit clause to the SQL query.

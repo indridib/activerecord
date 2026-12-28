@@ -211,7 +211,8 @@ TEST_P(QuotingTest, MixedCaseNamesKeepTheirCase) {
 TEST_P(QuotingTest, EmptyInsertUsesTheQuotedTable) {
 	QTable first;
 	ASSERT_TRUE(first.save());
-	EXPECT_TRUE(sent(std::format("INSERT INTO {} {}", q("table"), adapter_->default_values_insert_clause())));
+	EXPECT_TRUE(sent(std::format("INSERT INTO {} {}{}", q("table"), adapter_->default_values_insert_clause(),
+								 adapter_type() == AdapterType::PostgreSQL ? " RETURNING \"user\"" : "")));
 	QTable second;
 	ASSERT_TRUE(second.save());
 	EXPECT_LT(0, first.user);
