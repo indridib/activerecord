@@ -1,38 +1,30 @@
 # Changelog
 
-## Unreleased
+## 1.1.0, 2026-12-29
+
+Fixes bugs that could lose data or change the wrong row, mostly in transactions and PostgreSQL ids.
+
+### Check before you upgrade
+
+- **PostgreSQL:** the database user needs SELECT on the primary key column. `save()` throws if it cannot read the new row's key; the row may already be stored, so do not simply repeat the save. See [Keys of new rows](docs/adapters.md#keys-of-new-rows).
+- **PostgreSQL, bools in text columns:** a bool is now sent as `1` or `0`, not `t` or `f`. If a text column holds `t` and `f`, save and search with the strings `"t"` and `"f"`.
+- **PostgreSQL, typed models:** use a `std::string` member for a `UUID` or `TEXT` key.
+- **Transactions:** a second begin, or a commit after the server rolled back, now throws. See [When the server ends a transaction](docs/adapters.md#when-the-server-ends-a-transaction).
+- **SQL Server:** with a limit, set the order with `order()`, not inside `where()` text. Direct calls to the adapter's `limit()` need their own `ORDER BY`.
+- **No longer compiles:** copying an adapter or statement, taking the address of a `query<T>` chaining method, and `auto& q = ar::query<User>().order("id");` (use `auto q`).
 
 ### Fixed
 
-- A range-for loop over a chained temporary query, such as `for (const User& user : ar::query<User>().where("active = ?", true))` as shown in [Lazy Iteration](docs/query_api.md#lazy-iteration), used a destroyed query. Each chained call returned a reference into the temporary, which was destroyed before the loop started; compilers without C++23's lifetime extension for range-for (P2718), including GCC 14 and Clang 18, ran the loop on a dangling query (AddressSanitizer: stack-use-after-scope). A view pipeline stored from a chained temporary did the same. Chaining on a temporary query now returns the query by value, so it lives as long as the loop or view.
-- `commit()` could report success although the server had rolled the transaction back: on PostgreSQL after a statement error that aborted it, on MySQL and SQL Server after a deadlock. On MySQL and SQL Server, statements after the deadlock also ran outside the lost transaction, and on MySQL they stayed stored. `commit()` now throws, and on SQLite, MySQL and SQL Server the connection refuses new work until `rollback()`. See [When the server ends a transaction](docs/adapters.md#when-the-server-ends-a-transaction).
-- A second `begin_transaction()` on a connection with an open transaction was accepted by MySQL (which committed the first one), PostgreSQL and SQL Server. It now throws on every adapter and leaves the first transaction open.
-- An `ar::transaction` whose transaction had already ended could roll back a newer transaction on the same connection.
-- SQL Server: a connection destroyed with an open transaction kept its locks, so other connections waited. It now attempts a rollback first.
-- SQLite: an error in the middle of a result looked like its end, so callers got only part of the rows. `fetch()` now throws. Calling `fetch()` again after the end no longer runs the statement again, which repeated an INSERT.
-- SQL Server: a query with a limit or offset (also `first()`) and no `order()` failed if the words `ORDER BY` appeared elsewhere in it, as in `select("id, ROW_NUMBER() OVER (ORDER BY id) AS n")`, or if it used `distinct()`.
-- PostgreSQL: a saved record could get the wrong id. The library read the last value of *any* sequence in the session, so a trigger that inserted into another table, or a key without a sequence such as `UUID DEFAULT gen_random_uuid()`, gave the record another table's number, and a later `save()` or `destroy()` could then change or delete another row. If the session had not used a sequence, the lookup failed and aborted an open transaction. The INSERT now returns the key itself (`RETURNING`), which also saves a query for each new record. See [Keys of new rows](docs/adapters.md#keys-of-new-rows).
-- A model without a primary key name could get an attribute with an empty name after an insert. It no longer asks for an id.
-- Running `execute()` a second time on the same statement leaked the first result on MySQL and PostgreSQL, failed on SQL Server if the first run returned rows, and after an error could still report the first run's rows or affected-row count. Each run now starts clean.
-- The documentation advised reloading a record after its insert was rolled back. Discard it instead; see [Callbacks](docs/models.md#callbacks).
-
-### Changed
-
-- The chaining methods of `query<T>` (`where`, `where_not`, `where_in`, `select`, `distinct`, `joins`, `order`, `group`, `having`, `limit`, `offset`) are now member templates. On a named query they still return a reference to it; on a temporary they return the query by value. Source changes this can need:
-  - Taking a method's address, as in `auto p = &ar::query<User>::order;`, no longer compiles.
-  - `auto& q = ar::query<User>().order("id");` no longer compiles: the result is now a value (before, `q` dangled). Use `auto q = ...`.
-  - `std::move(q).where(...)` now moves the query out of `q`.
-- Code that relied on the transaction behavior fixed above now gets `ar::ex::activerecord`: a second begin (on MySQL also as a way to commit the first transaction), a commit after a detected server rollback, a PostgreSQL `commit()` with no open transaction, and a SQLite result cut short by an error.
-- `mssql_adapter::limit()` no longer adds a missing `ORDER BY`; `query<T>` and `sql_builder` do. Code that calls it directly must write its own. On SQL Server an `ORDER BY` written into `where()`, `having()` or `group()` text no longer counts as the query's order when there is a limit or offset: use `order()`.
-- PostgreSQL: saving a new record now needs more than a successful INSERT. See [Keys of new rows](docs/adapters.md#keys-of-new-rows) for each case:
-  - The database user needs SELECT on the primary key column. Otherwise the INSERT fails and nothing is stored: run `GRANT SELECT (id)`, or use a model without a primary key name. A row-level security policy must let the user see the new row.
-  - `save()` throws if no key comes back, as with old-style partitioning or another `BEFORE INSERT` trigger that returns NULL. **The row may already be stored, so do not simply repeat the save.** Use declarative partitioning or raw SQL.
-  - The key column must exist under the model's primary key name, and a view with a rewrite rule needs `RETURNING` in the rule.
-  - A key that is not an integer now gets its real value: text for `UUID` and text keys, exact text for dates and for `NUMERIC` values that are not whole 64-bit numbers. Floating-point, enum, array and extension types such as `CITEXT`, and dates when `DateStyle` is not ISO, make `save()` throw after the row is stored.
-  - A typed model's key member must match the key: an integer member with a `UUID` or `TEXT` key throws at the first `save()`, after the row is stored. An integer member with a `TEXT` key filled from a sequence worked before; change it to `std::string`.
-- New virtual functions `connection::insert_returning_sql()` and `statement::returned_key()`. Custom adapters compile and work unchanged, except one that derives from `postgres_adapter` and wraps its statements: it must forward `returned_key()`.
-- The built-in adapter and statement classes can no longer be copied. Two copies shared one database connection or result, and both released it.
-- `ar::connection`, `ar::statement` and the built-in adapter classes changed their layout, so programs must be recompiled.
+- **All databases:** looping over a chained query, `for (auto& u : ar::query<User>().where(...))`, used a destroyed query.
+- **All databases:** an old `ar::transaction` could roll back a newer one.
+- **PostgreSQL:** a new record could get another table's id, so a later save or delete could hit the wrong row.
+- **PostgreSQL, MySQL, SQL Server:** `commit()` could report success after the server had rolled back.
+- **SQL Server:** limits failed with `distinct()`, or when `ORDER BY` appeared elsewhere in the query. A closed connection could leave its locks behind.
+- **SQLite:** an error in the middle of a result looked like its end, and `fetch()` after the end could repeat an INSERT.
+- **All databases:** `as_bool()`, `as_integer()` and `as_real()` accept bools and numbers alike; for `as_bool()`, 0 is false and anything else is true. `as_integer()` still throws on a fraction. Before, `as_bool()` threw on SQLite and MySQL bool columns.
+- **PostgreSQL:** a bool can be saved to an integer column.
+- **Typed models:** a `double` or `float` member filled from a text column lost its decimals, and a `bool` member read 0.5 as false.
+- **MySQL, PostgreSQL, SQL Server:** running the same statement twice leaked memory or failed.
 
 ## 1.0.1, 2026-12-16
 

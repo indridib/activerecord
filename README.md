@@ -2,7 +2,7 @@
 
 A C++ implementation of the [Active Record pattern](https://en.wikipedia.org/wiki/Active_record_pattern), influenced by [Ruby on Rails](https://guides.rubyonrails.org/active_record_basics.html) and [PHP ActiveRecord](https://github.com/jpfuentes2/php-activerecord).
 
-> **Status:** stable (1.0.1). Breaking API changes wait for a new major version. Tested on Windows (MSVC) and Linux (GCC, Clang); see [Supported Versions](docs/support.md).
+> **Status:** stable (1.1.0). Tested on Windows (MSVC) and Linux (GCC, Clang); see [Supported Versions](docs/support.md).
 
 ## Overview
 
@@ -157,16 +157,18 @@ int main() {
                        .primary_key = "id",
                        .columns = { { .name = "id" },
                                     { .name = "name", .type = ar::column_type::string, .length = 100 },
-                                    { .name = "email", .type = ar::column_type::string, .length = 255 } } },
+                                    { .name = "age", .type = ar::column_type::integer },
+                                    { .name = "active", .type = ar::column_type::boolean } } },
                      { .if_not_exists = true });
 
     User alice;
     alice.set("name", "Alice");
-    alice.set("email", "alice@example.com");
+    alice.set("age", 34);
+    alice.set("active", true);
     alice.save();
 
-    auto user = ar::query<User>().where("name = ?", "Alice").first_or_throw();
-    std::cout << user.get("name").as_string() << '\n';
+    auto user = ar::query<User>().where("age > ? AND active = ?", { 30, true }).first_or_throw();
+    std::cout << user.get("name").as_string() << " is " << user.get("age").as_integer() << '\n';
 }
 ```
 
@@ -186,13 +188,15 @@ struct User : ar::typed_model<User> {
 
     std::int64_t id{};
     std::string name{};
-    std::string email{};
+    int age{};
+    bool active{};
 
     static constexpr auto columns() {
         return ar::columns(
             ar::col<&User::id>("id"),
             ar::col<&User::name>("name"),
-            ar::col<&User::email>("email")
+            ar::col<&User::age>("age"),
+            ar::col<&User::active>("active")
         );
     }
 };
@@ -203,16 +207,18 @@ int main() {
 
     User bob;
     bob.name = "Bob";
-    bob.email = "bob@example.com";
+    bob.age = 41;
+    bob.active = true;
     bob.save();                                          // bob.id is set by the insert
 
     auto user = ar::query<User>().find(bob.id);
-    user.email = "new@example.com";
+    user.age += 1;
+    user.active = false;
     user.save();
 }
 ```
 
-See the [documentation](docs/) for the full query API, validations, timestamps, optimistic locking, serialization, and more.
+Floating-point numbers, enums and nullable columns work the same way. Dates do too, but keep them in integer columns; see [Supported Field Types](docs/models.md#supported-field-types). See the [documentation](docs/) for the full query API, validations, timestamps, optimistic locking, serialization, and more.
 
 ## Building & Testing
 
