@@ -863,6 +863,18 @@ class VersionLimitTest : public ::testing::Test {
 	std::shared_ptr<counting_connection> connection_{ std::make_shared<counting_connection>() };
 };
 
+TEST_F(VersionLimitTest, UpdateRejectsVersionThatIsNotAnInteger) {
+	for (const attribute& version : { attribute(true), attribute(1.0), attribute("1") }) {
+		UidModel m;
+		m.make_persisted("uid", 1);
+		m.attributes_["version"] = version;
+		m.set("name", "Bob");
+		EXPECT_THROW(m.save(), ex::activerecord) << version.to_string();
+		EXPECT_EQ(version.type(), m.attributes_["version"].type());
+	}
+	EXPECT_EQ(0, connection_->calls);
+}
+
 TEST_F(VersionLimitTest, UpdateRejectsVersionAtMaximum) {
 	UidModel m;
 	m.make_persisted("uid", 1);

@@ -17,6 +17,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <stdexcept>
+#include <variant>
 
 using namespace ar;
 
@@ -58,6 +59,36 @@ TEST(AttributeTest, ConstructBool) {
 	attribute attr_false(false);
 	EXPECT_EQ(type_bool, attr_false.type());
 	EXPECT_FALSE(attr_false.as_bool());
+}
+
+TEST(AttributeTest, BoolsAndNumbersConvertWhenNothingIsLost) {
+	EXPECT_FALSE(attribute(0).as_bool());
+	EXPECT_TRUE(attribute(1).as_bool());
+	EXPECT_TRUE(attribute(-1).as_bool());
+	EXPECT_TRUE(attribute(std::int64_t{ 1 } << 32).as_bool());
+	EXPECT_FALSE(attribute(0.0).as_bool());
+	EXPECT_TRUE(attribute(0.5).as_bool());
+
+	EXPECT_EQ(1, attribute(true).as_integer());
+	EXPECT_EQ(0, attribute(false).as_integer());
+	EXPECT_EQ(5, attribute(5.0).as_integer());
+	EXPECT_EQ(std::numeric_limits<std::int64_t>::min(), attribute(-0x1p63).as_integer());
+
+	EXPECT_DOUBLE_EQ(1.0, attribute(true).as_real());
+	EXPECT_DOUBLE_EQ(0.0, attribute(false).as_real());
+	EXPECT_DOUBLE_EQ(-5.0, attribute(-5).as_real());
+}
+
+TEST(AttributeTest, NumericGettersRejectOtherValues) {
+	for (const attribute& value : { attribute(), attribute("1"), attribute(datetime{ 2024, 6, 15 }) }) {
+		SCOPED_TRACE(value.to_string());
+		EXPECT_THROW((void)value.as_bool(), std::bad_variant_access);
+		EXPECT_THROW((void)value.as_integer(), std::bad_variant_access);
+		EXPECT_THROW((void)value.as_real(), std::bad_variant_access);
+	}
+	for (const double value : { 2.5, 0x1p63, std::numeric_limits<double>::quiet_NaN() }) {
+		EXPECT_THROW((void)attribute(value).as_integer(), std::bad_variant_access) << value;
+	}
 }
 
 TEST(AttributeTest, ConstructDouble) {

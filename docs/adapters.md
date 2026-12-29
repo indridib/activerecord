@@ -119,6 +119,7 @@ postgres://user:password@localhost/mydb
 ### Notes
 
 - Requires `libpq`.
+- **Bools** are sent as `1` or `0`, which boolean, integer and numeric columns accept. In a text column that holds `t` and `f`, save and search with the strings `"t"` and `"f"`.
 - **The key of a new row:** a model's INSERT ends with `RETURNING "id"` (its primary key name), so the record gets the key of its own row, also when a trigger inserts into other tables. See [Keys of new rows](#keys-of-new-rows).
 
 #### Keys of new rows

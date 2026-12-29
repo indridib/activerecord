@@ -113,7 +113,7 @@ WHERE `id` = 1 AND `version` = 2
 
 If another process changed the record since you loaded it, the WHERE clause won't match (the version in the database is no longer 2). Zero rows are affected, and the library throws `ex::stale_record`.
 
-A record whose `version` is already at `INT64_MAX` cannot be incremented: `save()` throws `ar::ex::activerecord` before any hook, validation or SQL.
+The column must be an integer: updating a record loaded with a bool, floating-point or text version throws `ar::ex::activerecord`. A record whose `version` is already at `INT64_MAX` cannot be incremented: `save()` throws `ar::ex::activerecord` before any hook, validation or SQL.
 
 **On DELETE**, the same guard applies:
 

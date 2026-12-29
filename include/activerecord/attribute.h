@@ -12,6 +12,7 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/datetime.h>
+#include <cmath>
 #include <concepts>
 #include <format>
 #include <map>
@@ -71,9 +72,47 @@ class attribute {
 	bool is_null() const noexcept { return std::holds_alternative<std::monostate>(data_); }
 
 	std::string as_string() const { return std::get<std::string>(data_); }
-	bool as_bool() const { return std::get<bool>(data_); }
-	int64_t as_integer() const { return std::get<int64_t>(data_); }
-	double as_real() const { return std::get<double>(data_); }
+	// Databases return the same column as different types (a bool as an integer, a whole NUMERIC as an integer or a
+	// double), so as_bool(), as_integer() and as_real() accept all three.
+
+	/** Returns a bool, or a number as value != 0. */
+	bool as_bool() const {
+		switch (type()) {
+		case type_integer:
+			return std::get<int64_t>(data_) != 0;
+		case type_decimal:
+			return std::get<double>(data_) != 0.0;
+		default:
+			return std::get<bool>(data_);
+		}
+	}
+	/** Returns an integer, a bool as 1 or 0, or a double without a fraction. Use as_numeric() to drop a fraction. */
+	int64_t as_integer() const {
+		switch (type()) {
+		case type_bool:
+			return std::get<bool>(data_) ? 1 : 0;
+		case type_decimal:
+			if (const double number{ std::get<double>(data_) };
+				number >= -0x1p63 && number < 0x1p63 && std::trunc(number) == number) {
+				return static_cast<int64_t>(number);
+			}
+			break;
+		default:
+			break;
+		}
+		return std::get<int64_t>(data_);
+	}
+	/** Returns a double, an integer converted, or a bool as 1 or 0. */
+	double as_real() const {
+		switch (type()) {
+		case type_integer:
+			return static_cast<double>(std::get<int64_t>(data_));
+		case type_bool:
+			return std::get<bool>(data_) ? 1.0 : 0.0;
+		default:
+			return std::get<double>(data_);
+		}
+	}
 	/**
 	 * Returns the value as a datetime: an integer is a Unix timestamp, a string is parsed, and NULL gives the epoch.
 	 * @throws std::invalid_argument for a bool or floating-point value

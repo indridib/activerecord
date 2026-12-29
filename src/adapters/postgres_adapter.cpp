@@ -264,7 +264,7 @@ void postgres_statement::execute(const std::string& command, const attribute_vec
 				break;
 
 			case type_bool:
-				param_strings.emplace_back(param.as_bool() ? "t" : "f");
+				param_strings.emplace_back(param.as_bool() ? "1" : "0");
 				param_values.push_back(param_strings.back().c_str());
 				break;
 

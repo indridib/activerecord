@@ -551,8 +551,15 @@ class model {
 
 	// Throws if the optimistic-locking version cannot be incremented.
 	void check_version_room() const {
-		if (manages("version") && !attributes_.at("version").is_null() &&
-			attributes_.at("version").as_integer() == (std::numeric_limits<std::int64_t>::max)()) {
+		if (!manages("version") || attributes_.at("version").is_null()) {
+			return;
+		}
+		const attribute& version{ attributes_.at("version") };
+		// A bool or floating-point column may not store version + 1, so a stale update would go undetected
+		if (version.type() != type_integer) {
+			throw ex::activerecord("Unable to update {}: version must be an integer column", table_name_);
+		}
+		if (version.as_integer() == (std::numeric_limits<std::int64_t>::max)()) {
 			throw ex::activerecord("Unable to update {}: version is at its maximum", table_name_);
 		}
 	}

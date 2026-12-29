@@ -61,7 +61,7 @@ ar::attribute null_val(nullptr);  // type_null, not type_string
 
 ### Type-Safe Getters
 
-Each getter returns the value if the type matches, or throws `std::bad_variant_access` if it doesn't:
+Each getter returns the value, or throws `std::bad_variant_access` if the type does not fit:
 
 ```cpp
 ar::attribute name = "Alice";
@@ -70,13 +70,15 @@ name.as_string();   // "Alice"
 name.as_integer();  // throws — it's a string, not an integer
 ```
 
-| Method | Returns | Throws on mismatch |
-|--------|---------|-------------------|
-| `as_string()` | `std::string` | Yes |
-| `as_integer()` | `int64_t` | Yes |
-| `as_real()` | `double` | Yes |
-| `as_bool()` | `bool` | Yes |
-| `as_date()` | `ar::datetime` | For bool and double — see below |
+| Method | Returns | Accepts |
+|--------|---------|---------|
+| `as_string()` | `std::string` | string |
+| `as_integer()` | `int64_t` | integer, bool (1 or 0), double without a fraction and within the 64-bit range |
+| `as_real()` | `double` | double, integer (rounded beyond 2^53), bool (1 or 0) |
+| `as_bool()` | `bool` | bool, integer, double (0 is false) |
+| `as_date()` | `ar::datetime` | datetime, integer, string, null — see below |
+
+Bools and numbers convert because databases return the same column differently: a bool column is an integer on SQLite and MySQL, and a whole number in a `NUMERIC` column is an integer on SQLite and a double elsewhere. You can also save a bool to an integer column. For a string that holds a number, or to drop a fraction, use [`as_numeric()`](#conversion-methods).
 
 `as_date()` is lenient about the stored type. It accepts a `datetime`, an integer (Unix timestamp) or a string, which it parses; a string it cannot parse throws `std::invalid_argument`. Parsing does not check the calendar: `"2024-02-31"` becomes 2024-03-02. An empty string and null return a default `datetime` without throwing: its `timestamp()` is 0 and its `to_string()` is empty. A bool or double throws `std::invalid_argument`:
 

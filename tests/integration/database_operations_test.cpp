@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 #include <limits>
 #include <string>
+#include <variant>
 #include <vector>
 
 using namespace ar;
@@ -55,7 +56,9 @@ class DatabaseOperationsTest : public AdapterTest {
   protected:
 	table_list table_definitions(AdapterType type) const override {
 		return { { "users", users_columns(type) },
-				 { "measurements", std::format("{}, value {}", pk_column(type), double_type(type)) } };
+				 { "measurements", std::format("{}, value {}", pk_column(type), double_type(type)) },
+				 { "flags", std::format("{}, active {}, number INTEGER, amount NUMERIC(10, 2)", pk_column(type),
+										bool_type(type)) } };
 	}
 };
 
@@ -67,6 +70,14 @@ class Measurement : public model {
 	static const char* st_primary_key() { return "id"; }
 
 	Measurement() : model(st_table_name(), st_primary_key()) {}
+};
+
+class Flag : public model {
+  public:
+	static const char* st_table_name() { return "flags"; }
+	static const char* st_primary_key() { return "id"; }
+
+	Flag() : model(st_table_name(), st_primary_key()) {}
 };
 
 } // namespace
@@ -161,6 +172,38 @@ TEST_P(DatabaseOperationsTest, DestroyDeletesPersistedRecord) {
 
 	auto deleted = query<User>().where("name = ?", "DeleteMe").first();
 	EXPECT_FALSE(deleted.has_value());
+}
+
+TEST_P(DatabaseOperationsTest, BoolsRoundTripInBoolAndIntegerColumns) {
+	for (const std::string column : { "active", "number" }) {
+		for (const bool value : { true, false }) {
+			SCOPED_TRACE(std::format("{} = {}", column, value));
+			Flag flag;
+			flag.set(column, value);
+			ASSERT_TRUE(flag.save());
+			const Flag found{ query<Flag>().where(std::format("{} = ?", column), value).first_or_throw() };
+			EXPECT_EQ(flag.get("id").as_integer(), found.get("id").as_integer());
+			EXPECT_EQ(value, found.get(column).as_bool());
+			EXPECT_EQ(value ? 1 : 0, found.get(column).as_integer());
+		}
+	}
+}
+
+TEST_P(DatabaseOperationsTest, NumericColumnsReadAsRealAndWholeNumbersAsInteger) {
+	const auto save_and_read = [](const attribute& value) {
+		Flag flag;
+		flag.set("amount", value);
+		EXPECT_TRUE(flag.save());
+		return query<Flag>().find(flag.get("id").as_integer()).get("amount");
+	};
+	for (const attribute& value : { attribute(5), attribute(5.0) }) {
+		const attribute found{ save_and_read(value) };
+		EXPECT_DOUBLE_EQ(5.0, found.as_real());
+		EXPECT_EQ(5, found.as_integer());
+	}
+	const attribute fraction{ save_and_read(5.25) };
+	EXPECT_DOUBLE_EQ(5.25, fraction.as_real());
+	EXPECT_THROW((void)fraction.as_integer(), std::bad_variant_access);
 }
 
 TEST_P(DatabaseOperationsTest, DoubleValuesRoundTripExactly) {

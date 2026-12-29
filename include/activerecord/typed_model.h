@@ -14,14 +14,19 @@
 #include <activerecord/hooks.h>
 #include <activerecord/model.h>
 #include <activerecord/validations.h>
+#include <algorithm>
+#include <charconv>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <format>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <tuple>
 #include <type_traits>
 #include <utility>
@@ -289,6 +294,23 @@ template <class Int> std::int64_t checked_int64(Int value, std::string_view tabl
 	}
 }
 
+/** Parses the finite decimal number that text starts with. Does not depend on the locale. */
+template <std::floating_point Real> Real parse_real(std::string_view text) {
+	text.remove_prefix((std::min)(text.find_first_not_of(" \t\n\v\f\r"), text.size()));
+	if (text.starts_with('+') && !text.starts_with("+-")) {
+		text.remove_prefix(1);
+	}
+	Real value{};
+	const std::errc error{ std::from_chars(text.data(), text.data() + text.size(), value).ec };
+	if (error == std::errc::result_out_of_range) {
+		throw std::out_of_range(std::format("\"{}\" does not fit in the member", text));
+	}
+	if (error != std::errc{} || !std::isfinite(value)) {
+		throw std::invalid_argument(std::format("Unable to convert \"{}\" to a floating-point number", text));
+	}
+	return value;
+}
+
 /** Converts a column value to a member; integers that do not fit throw, naming table and column. */
 template <class FieldType>
 FieldType from_attribute(const attribute& value, std::string_view table, std::string_view column) {
@@ -306,8 +328,15 @@ FieldType from_attribute(const attribute& value, std::string_view table, std::st
 		}
 		return value.to_string();
 	} else if constexpr (std::is_same_v<raw_type, bool>) {
-		if (value.type() == type_bool) {
+		if (value.type() == type_bool || value.type() == type_decimal) {
 			return value.as_bool();
+		}
+		if (value.type() == type_string) {
+			try {
+				return parse_real<double>(value.as_string()) != 0.0;
+			} catch (const std::out_of_range&) {
+				return true; // too large or too small for a double, so not zero
+			}
 		}
 		return value.as_numeric() != 0;
 	} else if constexpr (std::is_enum_v<raw_type>) {
@@ -318,6 +347,9 @@ FieldType from_attribute(const attribute& value, std::string_view table, std::st
 	} else if constexpr (std::is_floating_point_v<raw_type>) {
 		if (value.type() == type_decimal) {
 			return static_cast<raw_type>(value.as_real());
+		}
+		if (value.type() == type_string) {
+			return parse_real<raw_type>(value.as_string());
 		}
 		return static_cast<raw_type>(value.as_numeric());
 	} else if constexpr (std::is_same_v<raw_type, datetime>) {

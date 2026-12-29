@@ -400,6 +400,38 @@ TEST_F(TypedModelTest, IntegerReadsThatFitAreUnchanged) {
 	EXPECT_EQ(42, typed_ints::read("i", attribute{ std::string{ "42" } }).i);
 }
 
+TEST_F(TypedModelTest, TextReadsIntoFloatingPointKeepTheFraction) {
+	const auto read = []<class Member>(Member, const char* text) {
+		return ar::detail::from_attribute<Member>(attribute{ text }, "ints", "d");
+	};
+	EXPECT_DOUBLE_EQ(2.5, read(0.0, "2.5"));
+	EXPECT_FLOAT_EQ(2.5F, read(0.0F, "2.5"));
+	EXPECT_DOUBLE_EQ(-1500.0, read(0.0, " -1.5e3"));
+	EXPECT_DOUBLE_EQ(7.0, read(0.0, "+7"));
+	EXPECT_DOUBLE_EQ(2.5, read(0.0, "2.5kg")); // the number it starts with, as for integer members
+
+	for (const char* text : { "", "abc", "+-2.5", "nan", "info" }) {
+		EXPECT_THROW(read(0.0, text), std::invalid_argument) << text;
+	}
+	EXPECT_THROW(read(0.0, "1e999"), std::out_of_range);
+	EXPECT_THROW(read(0.0F, "1e40"), std::out_of_range);
+	EXPECT_THROW(read(0.0F, "1e-50"), std::out_of_range);
+	EXPECT_DOUBLE_EQ(1e40, read(0.0, "1e40"));
+}
+
+TEST_F(TypedModelTest, FractionsReadIntoBoolAsTrue) {
+	const auto read = [](const attribute& value) { return ar::detail::from_attribute<bool>(value, "ints", "f"); };
+	EXPECT_TRUE(read(attribute{ 0.5 }));
+	EXPECT_TRUE(read(attribute{ "0.5" }));
+	EXPECT_TRUE(read(attribute{ "1" }));
+	EXPECT_TRUE(read(attribute{ "1e400" }));
+	EXPECT_TRUE(read(attribute{ "1e-400" }));
+	EXPECT_FALSE(read(attribute{ 0.0 }));
+	EXPECT_FALSE(read(attribute{ "0" }));
+	EXPECT_FALSE(read(attribute{ "0e400" }));
+	EXPECT_THROW(read(attribute{ "abc" }), std::invalid_argument);
+}
+
 TEST_F(TypedModelTest, IntegerReadsThatDoNotFitThrowNamingTableAndColumn) {
 	const auto read = [](const char* column, std::int64_t value) {
 		return activerecord_error([&] { typed_ints::read(column, attribute{ value }); });
