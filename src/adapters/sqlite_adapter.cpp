@@ -11,13 +11,19 @@
 #include <activerecord/activerecord.h>
 #include <activerecord/adapters/sqlite_adapter.h>
 #include <activerecord/schema.h>
+#include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <ctime>
 #include <format>
 #include <memory>
+#include <new>
 #include <sqlite3.h>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace ar {
 
@@ -107,6 +113,10 @@ void sqlite_statement::execute(const std::string& command, const attribute_vecto
 	step_result_ = SQLITE_OK;
 	used_first_result_ = false;
 	error_.clear();
+	columns_.clear();
+	rows_.clear();
+	next_row_ = 0;
+	copy_failed_ = false;
 	affected_rows_ = 0;
 
 	int rc{ sqlite3_prepare_v2(db_, command.c_str(), static_cast<int>(command.length()), &stmt_, nullptr) };
@@ -161,16 +171,51 @@ void sqlite_statement::execute(const std::string& command, const attribute_vecto
 	// Execute the statement immediately (first step)
 	// This ensures DDL/DML statements execute, and SELECT statements get their first row
 	step("SQLite execute error: ");
-	affected_rows_ = (sqlite3_stmt_readonly(stmt_) != 0) ? 0 : static_cast<std::size_t>(sqlite3_changes(db_));
+	if (sqlite3_stmt_readonly(stmt_) == 0) {
+		keep_rows();
+		affected_rows_ = static_cast<std::size_t>(sqlite3_changes(db_));
+	}
+}
+
+// Outside a transaction SQLite commits at the last step, so an error there means that nothing was stored. A failed
+// copy must not end the loop early: the write would still complete, without anybody checking the last step.
+void sqlite_statement::keep_rows() {
+	while (step_result_ == SQLITE_ROW) {
+		if (!copy_failed_) {
+			try {
+				const int count{ sqlite3_column_count(stmt_) };
+				std::vector<cell> row;
+				for (int i{ 0 }; i < count; ++i) {
+					if (rows_.empty()) {
+						const char* name{ sqlite3_column_name(stmt_, i) };
+						if (name == nullptr) {
+							throw std::bad_alloc{};
+						}
+						columns_.emplace_back(name, looks_like_datetime_column(stmt_, i));
+					}
+					row.push_back(read_cell(stmt_, i));
+				}
+				rows_.push_back(std::move(row));
+			} catch (...) {
+				copy_failed_ = true;
+				rows_.clear();
+			}
+		}
+		step("SQLite execute error: ");
+	}
 }
 
 void sqlite_statement::step(std::string_view context) {
-	detail::require_usable(status_);
+	// SQLite keeps a closed connection alive until its last statement is finalized
+	if (!detail::is_closed(status_)) {
+		detail::require_usable(status_);
+	}
 	const bool in_transaction{ sqlite3_get_autocommit(db_) == 0 };
 	step_result_ = sqlite3_step(stmt_);
 	if (step_result_ == SQLITE_ROW || step_result_ == SQLITE_DONE) {
 		return;
 	}
+	rows_.clear();
 	error_ = std::string{ context } + sqlite3_errmsg(db_);
 	if (in_transaction && sqlite3_get_autocommit(db_) != 0 && status_ != nullptr) {
 		*status_ = detail::transaction_status::rolled_back;
@@ -178,60 +223,111 @@ void sqlite_statement::step(std::string_view context) {
 	throw ex::activerecord(error_);
 }
 
+void sqlite_statement::require_result() const {
+	if (step_result_ != SQLITE_OK && step_result_ != SQLITE_ROW && step_result_ != SQLITE_DONE) {
+		throw ex::activerecord(error_);
+	}
+	if (copy_failed_) {
+		throw ex::activerecord("The SQLite statement ran, but the rows it returned could not be read");
+	}
+}
+
 bool sqlite_statement::fetch() {
+	if (!rows_.empty()) {
+		next_row_ = std::min(next_row_ + 1, rows_.size() + 1);
+		return next_row_ <= rows_.size();
+	}
 	// Only a row can be followed by another step: after the end, sqlite3_step() would run the statement again
 	if (used_first_result_ && step_result_ == SQLITE_ROW) {
 		step("SQLite fetch error: ");
 	}
 	used_first_result_ = true;
-	if (!error_.empty()) {
-		throw ex::activerecord(error_);
-	}
+	require_result();
 	return step_result_ == SQLITE_ROW;
 }
 
 void sqlite_statement::get_attributes(attribute_map& attributes) {
-	int column_count{ sqlite3_column_count(stmt_) };
+	if (!rows_.empty()) {
+		if (next_row_ == 0 || next_row_ > rows_.size()) {
+			return;
+		}
+		const std::vector<cell>& row{ rows_[next_row_ - 1] };
+		for (std::size_t i{ 0 }; i < row.size(); ++i) {
+			attributes.emplace(columns_[i].name, field_as_attribute(row[i], columns_[i].is_datetime));
+		}
+		return;
+	}
+	if (step_result_ != SQLITE_ROW) {
+		return;
+	}
 
-	for (int i = 0; i < column_count; i++) {
-		const char* column_name = sqlite3_column_name(stmt_, i);
+	const int column_count{ sqlite3_column_count(stmt_) };
+	for (int i{ 0 }; i < column_count; ++i) {
+		const char* column_name{ sqlite3_column_name(stmt_, i) };
 		if (column_name != nullptr) {
-			attributes.emplace(column_name, field_as_attribute(stmt_, i));
+			attributes.emplace(column_name,
+							   field_as_attribute(read_cell(stmt_, i), looks_like_datetime_column(stmt_, i)));
 		}
 	}
 }
 
-attribute sqlite_statement::field_as_attribute(sqlite3_stmt* stmt, int column_index) {
-	const int type{ sqlite3_column_type(stmt, column_index) };
-	const bool is_datetime{ looks_like_datetime_column(stmt, column_index) };
-
-	switch (type) {
-	case SQLITE_NULL:
-		return {};
-
+sqlite_statement::cell sqlite_statement::read_cell(sqlite3_stmt* stmt, int column_index) {
+	switch (sqlite3_column_type(stmt, column_index)) {
 	case SQLITE_INTEGER:
-		if (is_datetime) {
-			return { datetime{ static_cast<std::time_t>(sqlite3_column_int64(stmt, column_index)) } };
-		}
-		return { sqlite3_column_int64(stmt, column_index) };
-
+		return std::int64_t{ sqlite3_column_int64(stmt, column_index) };
 	case SQLITE_FLOAT:
-		return { sqlite3_column_double(stmt, column_index) };
-
+		return sqlite3_column_double(stmt, column_index);
 	case SQLITE_TEXT: {
-		const unsigned char* text = sqlite3_column_text(stmt, column_index);
-		const std::string value{ text != nullptr ? reinterpret_cast<const char*>(text) : "" };
-		if (is_datetime && !value.empty()) {
-			return { datetime::parse(normalize_sqlite_datetime(value)) };
+		const unsigned char* text{ sqlite3_column_text(stmt, column_index) };
+		if (text == nullptr) {
+			throw std::bad_alloc{};
 		}
-		return { value };
+		return std::string(reinterpret_cast<const char*>(text),
+						   static_cast<std::size_t>(sqlite3_column_bytes(stmt, column_index)));
 	}
-
 	case SQLITE_BLOB:
-		// BLOB is not supported yet: read as null
+		return blob{};
 	default:
-		return {};
+		return std::monostate{};
 	}
+}
+
+attribute sqlite_statement::field_as_attribute(const cell& value, bool is_datetime) {
+	if (const auto* integer = std::get_if<std::int64_t>(&value)) {
+		return is_datetime ? attribute{ datetime{ static_cast<std::time_t>(*integer) } } : attribute{ *integer };
+	}
+	if (const auto* real = std::get_if<double>(&value)) {
+		return { *real };
+	}
+	if (const auto* stored = std::get_if<std::string>(&value)) {
+		const std::string text{ stored->c_str() }; // up to a NUL byte, which is also where binding stops
+		return is_datetime && !text.empty() ? attribute{ datetime::parse(normalize_sqlite_datetime(text)) }
+											: attribute{ text };
+	}
+	return {};
+}
+
+attribute sqlite_statement::returned_key() {
+	require_result();
+	if (rows_.size() != 1 || rows_.front().size() != 1) {
+		throw ex::activerecord("SQLite did not return exactly one key. A trigger may have ignored the row");
+	}
+	const cell& key{ rows_.front().front() };
+	if (const auto* integer = std::get_if<std::int64_t>(&key)) {
+		if (*integer == -1) {
+			throw ex::activerecord("SQLite returned the key -1, which a virtual table reports for every row");
+		}
+		return { *integer };
+	}
+	if (const auto* real = std::get_if<double>(&key)) {
+		return { *real };
+	}
+	if (const auto* text = std::get_if<std::string>(&key); text != nullptr && !text->contains('\0')) {
+		return { *text };
+	}
+	throw ex::activerecord(
+		"SQLite returned a key that is NULL, a BLOB or text with a NUL byte. A key that SQLite fills "
+		"in must be declared INTEGER PRIMARY KEY");
 }
 
 // ============================================================================
@@ -255,6 +351,7 @@ sqlite_adapter::sqlite_adapter(const std::string& db_path, const std::string&, c
 
 sqlite_adapter::~sqlite_adapter() {
 	if (db_ != nullptr) {
+		*status_ = detail::transaction_status::closed;
 		sqlite3_close_v2(db_); // v2 waits for statements to finalize
 		db_ = nullptr;
 	}
@@ -275,6 +372,10 @@ void sqlite_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t l
 	if (offset >= 0) {
 		sql += " OFFSET " + std::to_string(offset);
 	}
+}
+
+std::string sqlite_adapter::insert_returning_sql(std::string_view primary_key) const {
+	return std::format(" RETURNING {}", escape(primary_key));
 }
 
 std::size_t sqlite_adapter::insert_id() const {

@@ -673,22 +673,13 @@ class model {
 			new_record_ = false;
 			return true;
 		}
-		if (!returning.empty()) {
-			new_record_ = false;
+		new_record_ = false;
+		if (returning.empty()) {
+			store_insert_id(key);
+		} else {
 			attributes_.erase(key); // never sent to the database, so it can only name another row
 			store_returned_key(*stmt, key);
-			return true;
 		}
-
-		const std::size_t id{ connection_->insert_id() };
-		new_record_ = false;
-		if (!std::in_range<std::int64_t>(id)) {
-			throw ex::activerecord("{}: generated id {} does not fit in a 64-bit integer", table_name_, id);
-		}
-		if (id > 0) {
-			attributes_[std::string(primary_key_)] = static_cast<int64_t>(id); // not marked dirty
-		}
-
 		return true;
 	}
 
@@ -701,6 +692,25 @@ class model {
 	[[noreturn]] void throw_inserted_without_key(std::string_view reason) const {
 		throw ex::activerecord("{}: the INSERT ran, so the row may already be stored; do not repeat the save. {}",
 							   table_name_, reason);
+	}
+
+	/** Stores the id the adapter reports for the new row, not marked dirty. An id of 0 changes nothing. */
+	void store_insert_id(const std::string& key) {
+		try {
+			const std::size_t id{ connection_->insert_id() };
+			if (!std::in_range<std::int64_t>(id)) {
+				throw ex::activerecord("The generated id {} does not fit in a 64-bit integer", id);
+			}
+			if (id > 0) {
+				attributes_[key] = static_cast<int64_t>(id);
+			}
+		} catch (const std::exception& e) {
+			attributes_.erase(key);
+			throw_inserted_without_key(e.what());
+		} catch (...) {
+			attributes_.erase(key);
+			throw_inserted_without_key("The adapter failed to read the id");
+		}
 	}
 
 	/** Stores the new row's key, not marked dirty. */

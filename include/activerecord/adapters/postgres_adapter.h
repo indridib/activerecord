@@ -26,7 +26,7 @@ namespace ar {
  */
 class postgres_statement : public statement {
   public:
-	explicit postgres_statement(PGconn* db);
+	explicit postgres_statement(PGconn* db, std::shared_ptr<detail::transaction_status> status = nullptr);
 	~postgres_statement() override;
 	postgres_statement(const postgres_statement&) = delete;
 	postgres_statement& operator=(const postgres_statement&) = delete;
@@ -43,7 +43,8 @@ class postgres_statement : public statement {
 	void reset() noexcept; // Frees the previous result, so that execute() can run again
 	static attribute field_as_attribute(PGresult* result, int row, int column);
 
-	PGconn* db_{ nullptr };			 // Non-owning pointer to database connection
+	PGconn* db_{ nullptr }; // Non-owning pointer to database connection
+	std::shared_ptr<detail::transaction_status> status_{};
 	PGresult* result_{ nullptr };	 // Owned result set (cleared in destructor)
 	int current_row_{ -1 };			 // Current row index
 	int num_rows_{ 0 };				 // Total number of rows
@@ -88,6 +89,7 @@ class postgres_adapter : public connection {
 
   private:
 	PGconn* db_{ nullptr }; // Owned database connection (closed in destructor)
+	std::shared_ptr<detail::transaction_status> status_{ std::make_shared<detail::transaction_status>() };
 };
 
 } // namespace ar

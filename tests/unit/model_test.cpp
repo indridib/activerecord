@@ -687,6 +687,52 @@ TEST_F(ModelTest, InsertIdAboveInt64MaxThrowsAndLeavesTheRecordPersisted) {
 	EXPECT_FALSE(m.attributes_.contains("id"));
 }
 
+TEST_F(ModelTest, InsertIdThatCannotBeReadLeavesAPersistedRecordWithNoKey) {
+	class throwing_connection : public mock_connection {
+	  public:
+		explicit throwing_connection(int kind) : kind_(kind) {}
+
+		std::size_t insert_id() const override {
+			if (kind_ == 0) {
+				throw ex::activerecord("no id");
+			}
+			if (kind_ == 1) {
+				throw 1; // a custom adapter may throw anything
+			}
+			return std::numeric_limits<std::size_t>::max(); // out of range
+		}
+
+	  private:
+		int kind_{ 0 };
+	};
+	for (const int kind : { 0, 1, 2 }) {
+		SCOPED_TRACE(kind);
+		config::instance().set_connections({ { "default", std::make_shared<throwing_connection>(kind) } }, "default");
+		TestModel m;
+		m.set("id", 42);
+		m.set("name", "Alice");
+		try {
+			m.save();
+			ADD_FAILURE() << "save() did not throw";
+		} catch (const ex::activerecord& e) {
+			EXPECT_TRUE(std::string_view{ e.what() }.contains("do not repeat the save")) << e.what();
+		}
+		EXPECT_FALSE(m.is_new_record());
+		EXPECT_FALSE(m.attributes_.contains("id"));
+		EXPECT_THROW(m.save(), ex::attribute_not_found);
+		EXPECT_THROW(m.destroy(), ex::attribute_not_found);
+	}
+}
+
+TEST_F(ModelTest, InsertIdOfZeroKeepsTheRecordAsBefore) {
+	use_insert_id(0);
+	TestModel m;
+	m.set("id", 42);
+	m.set("name", "Alice");
+	EXPECT_TRUE(m.save());
+	EXPECT_EQ(42, m.get("id").as_integer());
+}
+
 // ==============================================================================
 // Keys returned by the INSERT itself
 // ==============================================================================

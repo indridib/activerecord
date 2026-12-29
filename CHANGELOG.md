@@ -2,14 +2,17 @@
 
 ## 1.1.0, 2026-12-29
 
-Fixes bugs that could lose data or change the wrong row, mostly in transactions and PostgreSQL ids.
+Fixes bugs that could lose data or change the wrong row, mostly in transactions and the ids of new rows.
 
 ### Check before you upgrade
 
+- **SQLite:** version 3.35 or later is needed. `save()` throws if no usable key comes back, most often because the table says `id INT PRIMARY KEY`, where SQLite stores NULL; declare it `INTEGER PRIMARY KEY`. See [Keys of new rows on SQLite](docs/adapters.md#keys-of-new-rows-on-sqlite).
+- **SQLite, raw SQL:** a statement with `RETURNING` is finished when `query()` returns, and execution errors come from there. Call `fetch()` before you read a row.
 - **PostgreSQL:** the database user needs SELECT on the primary key column. `save()` throws if it cannot read the new row's key; the row may already be stored, so do not simply repeat the save. See [Keys of new rows](docs/adapters.md#keys-of-new-rows).
 - **PostgreSQL, bools in text columns:** a bool is now sent as `1` or `0`, not `t` or `f`. If a text column holds `t` and `f`, save and search with the strings `"t"` and `"f"`.
-- **PostgreSQL, typed models:** use a `std::string` member for a `UUID` or `TEXT` key.
-- **Transactions:** a second begin, or a commit after the server rolled back, now throws. See [When the server ends a transaction](docs/adapters.md#when-the-server-ends-a-transaction).
+- **PostgreSQL and SQLite, typed models:** the key member must match the key: `std::string` for `UUID` and `TEXT`, an integer for an integer key.
+- **Transactions:** a second begin, or a commit after a detected rollback by the server, now throws. See [When the server ends a transaction](docs/adapters.md#when-the-server-ends-a-transaction).
+- **Custom adapters:** one that wraps the statements of `postgres_adapter` or `sqlite_adapter` must forward `returned_key()`; otherwise `save()` throws, and the row may already be stored.
 - **SQL Server:** with a limit, set the order with `order()`, not inside `where()` text. Direct calls to the adapter's `limit()` need their own `ORDER BY`.
 - **No longer compiles:** copying an adapter or statement, taking the address of a `query<T>` chaining method, and `auto& q = ar::query<User>().order("id");` (use `auto q`).
 
@@ -18,6 +21,8 @@ Fixes bugs that could lose data or change the wrong row, mostly in transactions 
 - **All databases:** looping over a chained query, `for (auto& u : ar::query<User>().where(...))`, used a destroyed query.
 - **All databases:** an old `ar::transaction` could roll back a newer one.
 - **PostgreSQL:** a new record could get another table's id, so a later save or delete could hit the wrong row.
+- **SQLite:** the same could happen to a new record whose key is not an `INTEGER PRIMARY KEY`.
+- **SQL Server:** `save()` reported success when the new id could not be read.
 - **PostgreSQL, MySQL, SQL Server:** `commit()` could report success after the server had rolled back.
 - **SQL Server:** limits failed with `distinct()`, or when `ORDER BY` appeared elsewhere in the query. A closed connection could leave its locks behind.
 - **SQLite:** an error in the middle of a result looked like its end, and `fetch()` after the end could repeat an INSERT.
@@ -25,6 +30,7 @@ Fixes bugs that could lose data or change the wrong row, mostly in transactions 
 - **PostgreSQL:** a bool can be saved to an integer column.
 - **Typed models:** a `double` or `float` member filled from a text column lost its decimals, and a `bool` member read 0.5 as false.
 - **MySQL, PostgreSQL, SQL Server:** running the same statement twice leaked memory or failed.
+- **All databases:** running a statement after its connection was destroyed now throws; on MySQL and PostgreSQL it used freed memory.
 
 ## 1.0.1, 2026-12-16
 

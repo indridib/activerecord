@@ -10,12 +10,21 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/adapters/sqlite_adapter.h>
+#include <activerecord/config.h>
+#include <activerecord/model.h>
 #include <activerecord/transaction.h>
+#include <activerecord/typed_model.h>
+#include <array>
+#include <cstdint>
 #include <filesystem>
+#include <format>
+#include <functional>
 #include <gtest/gtest.h>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 using namespace ar;
 
@@ -430,6 +439,24 @@ TEST_F(SQLiteAdapterTest, StatementMayOutliveItsAdapter) {
 	EXPECT_FALSE(stmt->fetch());
 }
 
+TEST_F(SQLiteAdapterTest, StatementCannotRunAgainWithoutItsAdapter) {
+	const auto kept{ adapter->query("SELECT 1 AS v UNION ALL SELECT 2") };
+	const auto failed{ adapter->query("SELECT 1 AS v") };
+	EXPECT_THROW(failed->execute("NOT SQL", {}), ex::activerecord);
+	adapter.reset();
+	for (statement* stmt : { kept.get(), failed.get() }) {
+		try {
+			stmt->execute("SELECT 3 AS v", {});
+			ADD_FAILURE() << "execute() must throw";
+		} catch (const ex::activerecord& e) {
+			EXPECT_STREQ(e.what(), "The connection of this statement is closed");
+		}
+	}
+	EXPECT_TRUE(kept->fetch());
+	EXPECT_TRUE(kept->fetch());
+	EXPECT_FALSE(kept->fetch());
+}
+
 // ==============================================================================
 // Transactions SQLite ends by itself
 // ==============================================================================
@@ -500,4 +527,414 @@ TEST(SQLiteTransactionTest, BusyCommitCanBeRetried) {
 		EXPECT_TRUE(stmt->fetch());
 	}
 	std::filesystem::remove(file);
+}
+
+// ==============================================================================
+// A saved record holds the key that its own INSERT returned
+// ==============================================================================
+
+namespace {
+
+class KeyRow : public model {
+  public:
+	explicit KeyRow(std::string_view primary_key = "id") : model("key_rows", primary_key) {}
+
+	using model::attributes_;
+};
+
+template <class Key> struct TypedKeyRow : typed_model<TypedKeyRow<Key>> {
+	static constexpr auto table_name{ "key_rows" };
+	static constexpr auto primary_key{ "id" };
+
+	Key id{};
+	std::string name{};
+	int success_hooks{ 0 };
+
+	static constexpr auto columns() {
+		return ar::columns(ar::col<&TypedKeyRow::id>("id"), ar::col<&TypedKeyRow::name>("name"));
+	}
+
+	void after_create() { ++success_hooks; }
+	void after_save() { ++success_hooks; }
+};
+
+class SqliteKeyTest : public ::testing::Test {
+  protected:
+	void SetUp() override { use(std::make_shared<sqlite_adapter>(":memory:")); }
+	void TearDown() override { config::instance().set_connections({}, ""); }
+
+	void use(std::shared_ptr<sqlite_adapter> adapter) {
+		adapter_ = std::move(adapter);
+		config::instance().set_connections({ { "default", adapter_ } }, "default");
+	}
+
+	void create_rows(std::string_view key, std::string_view options = "") const {
+		adapter_->query("DROP TABLE IF EXISTS key_rows");
+		adapter_->query(std::format("CREATE TABLE key_rows (id {}, name TEXT) {}", key, options));
+	}
+
+	void insert_raw(std::string_view key, std::string_view name) const {
+		adapter_->query(std::format("INSERT INTO key_rows (id, name) VALUES ({}, '{}')", key, name));
+	}
+
+	attribute value(const std::string& sql) const {
+		const auto stmt{ adapter_->query(sql) };
+		attribute_map row;
+		if (stmt->fetch()) {
+			stmt->get_attributes(row);
+		}
+		return row.contains("v") ? row.at("v") : attribute{};
+	}
+
+	std::int64_t rows(std::string_view name) const {
+		return value(std::format("SELECT COUNT(*) AS v FROM key_rows WHERE name = '{}'", name)).as_integer();
+	}
+
+	// Changes and deletes a new record; each must reach its own row and leave the neighbor alone
+	template <class Row> void expect_only_own_row(Row row, const std::function<void(Row&, const char*)>& rename) const {
+		rename(row, "new");
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ(1, rows("new"));
+		rename(row, "changed");
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ(1, rows("changed"));
+		EXPECT_EQ(1, rows("neighbor"));
+		EXPECT_TRUE(row.destroy());
+		EXPECT_EQ(0, rows("changed"));
+		EXPECT_EQ(1, rows("neighbor"));
+	}
+
+	void expect_only_own_row() const {
+		expect_only_own_row<KeyRow>(KeyRow{}, [](KeyRow& row, const char* name) { row.set("name", name); });
+	}
+
+	template <class Row> static void expect_save_warns(Row& row) {
+		try {
+			row.save();
+			ADD_FAILURE() << "save() did not throw";
+		} catch (const ex::activerecord& e) {
+			const std::string_view message{ e.what() };
+			EXPECT_TRUE(message.contains("may already be stored")) << message;
+			EXPECT_TRUE(message.contains("do not repeat")) << message;
+		}
+		EXPECT_FALSE(row.is_new_record());
+	}
+
+	// The record has no key and cannot reach any row
+	void expect_key_refused() const {
+		const std::int64_t neighbors{ rows("neighbor") };
+		KeyRow row;
+		row.set("id", 1);
+		row.set("name", "new");
+		expect_save_warns(row);
+		EXPECT_FALSE(row.attributes_.contains("id"));
+		const std::int64_t stored{ rows("new") };
+		row.set("name", "changed");
+		EXPECT_ANY_THROW(row.save());
+		EXPECT_ANY_THROW(row.destroy());
+		EXPECT_EQ(stored, rows("new"));
+		EXPECT_EQ(0, rows("changed"));
+
+		TypedKeyRow<std::int64_t> typed;
+		typed.name = "typed";
+		expect_save_warns(typed);
+		EXPECT_EQ(0, typed.success_hooks);
+		EXPECT_THROW(typed.save(), ex::readonly);
+		EXPECT_EQ(neighbors, rows("neighbor"));
+	}
+
+	std::shared_ptr<sqlite_adapter> adapter_{};
+};
+
+// A file database, for tests with a second connection
+class SqliteFileTest : public SqliteKeyTest {
+  protected:
+	void SetUp() override {
+		std::filesystem::remove(file_);
+		use(std::make_shared<sqlite_adapter>(file_.string()));
+	}
+
+	void TearDown() override {
+		SqliteKeyTest::TearDown();
+		adapter_.reset();
+		std::filesystem::remove(file_);
+	}
+
+	const std::filesystem::path file_{ std::filesystem::temp_directory_path() / "ar_sqlite_key_test.sqlite" };
+};
+
+template <class Call> void expect_throws_with(std::string_view text, const Call& call) {
+	try {
+		call();
+		ADD_FAILURE() << "expected an exception with: " << text;
+	} catch (const ex::activerecord& e) {
+		EXPECT_TRUE(std::string_view{ e.what() }.contains(text)) << e.what();
+	}
+}
+
+} // namespace
+
+TEST_F(SqliteKeyTest, KeysThatAreNotTheRowidReachOnlyTheirOwnRow) {
+	for (const auto& [key, neighbor, options] : std::vector<std::array<std::string, 3>>{
+			 { "TEXT PRIMARY KEY DEFAULT 'new'", "'2'", "" },
+			 { "TEXT PRIMARY KEY DEFAULT 42", "'2'", "" },
+			 { "TEXT PRIMARY KEY DEFAULT (lower(hex(randomblob(16))))", "'2'", "" },
+			 { "TEXT PRIMARY KEY DEFAULT 'new'", "'2'", "WITHOUT ROWID" },
+			 { "INT PRIMARY KEY DEFAULT 8", "2", "" },
+			 { "INT PRIMARY KEY DEFAULT 0", "2", "" },
+			 { "INT PRIMARY KEY DEFAULT -5", "2", "" },
+			 { "REAL PRIMARY KEY DEFAULT 0.30000000000000004", "0.3", "" },
+			 { "NUMERIC PRIMARY KEY DEFAULT '12'", "2", "" },
+		 }) {
+		SCOPED_TRACE(std::format("{} {}", key, options));
+		create_rows(key, options);
+		insert_raw(neighbor, "neighbor");
+		expect_only_own_row();
+	}
+}
+
+TEST_F(SqliteKeyTest, TypedKeysReachOnlyTheirOwnRow) {
+	create_rows("TEXT PRIMARY KEY DEFAULT 'new'");
+	insert_raw("'2'", "neighbor");
+	expect_only_own_row<TypedKeyRow<std::string>>({}, [](auto& row, const char* name) { row.name = name; });
+
+	create_rows("INT PRIMARY KEY DEFAULT 8");
+	insert_raw("2", "neighbor");
+	expect_only_own_row<TypedKeyRow<std::int64_t>>({}, [](auto& row, const char* name) { row.name = name; });
+
+	create_rows("INTEGER PRIMARY KEY AUTOINCREMENT");
+	insert_raw("2", "neighbor");
+	expect_only_own_row<TypedKeyRow<int>>({}, [](auto& row, const char* name) { row.name = name; });
+}
+
+TEST_F(SqliteKeyTest, TypedKeyMemberOfTheWrongKindThrowsBeforeTheHooks) {
+	const auto expect_refused = [this](std::string_view key, auto row) {
+		SCOPED_TRACE(key);
+		create_rows(key);
+		row.name = "new";
+		expect_save_warns(row);
+		EXPECT_EQ(0, row.success_hooks);
+		EXPECT_EQ(1, rows("new"));
+	};
+	expect_refused("INTEGER PRIMARY KEY", TypedKeyRow<std::string>{});
+	expect_refused("TEXT PRIMARY KEY DEFAULT '42'", TypedKeyRow<std::int64_t>{});
+}
+
+TEST_F(SqliteKeyTest, IgnoresTheRowidOfATrigger) {
+	create_rows("INTEGER PRIMARY KEY");
+	adapter_->query("CREATE TABLE key_audit (id INTEGER PRIMARY KEY, name TEXT)");
+	adapter_->query("INSERT INTO key_audit (id) VALUES (1000)");
+	adapter_->query("CREATE TRIGGER t AFTER INSERT ON key_rows BEGIN INSERT INTO key_audit (name) VALUES ('x'); END");
+	KeyRow row;
+	row.set("name", "new");
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ(1, row.get("id").as_integer());
+}
+
+TEST_F(SqliteKeyTest, UnusableKeysAreRefused) {
+	for (const char* key :
+		 { "BLOB PRIMARY KEY DEFAULT x'0102'", "INT PRIMARY KEY", "TEXT DEFAULT (CAST(x'610062' AS TEXT))" }) {
+		SCOPED_TRACE(key);
+		create_rows(key);
+		insert_raw("7", "neighbor");
+		if (std::string_view{ key }.contains("BLOB")) {
+			KeyRow row;
+			row.set("name", "new");
+			expect_save_warns(row);
+			EXPECT_FALSE(row.attributes_.contains("id"));
+			EXPECT_ANY_THROW(row.destroy());
+			EXPECT_EQ(1, rows("neighbor"));
+		} else {
+			expect_key_refused();
+		}
+	}
+}
+
+TEST_F(SqliteKeyTest, MinusOneIsRefusedWhateverWasInsertedBefore) {
+	adapter_->query("CREATE TABLE rowids (n INTEGER PRIMARY KEY)");
+	for (const int rowid : { -1, 7 }) {
+		SCOPED_TRACE(rowid);
+		create_rows("INT PRIMARY KEY DEFAULT -1", "WITHOUT ROWID"); // its inserts leave last_insert_rowid() alone
+		adapter_->query("INSERT INTO rowids VALUES (?)", { rowid });
+		const auto last{ adapter_->query("SELECT last_insert_rowid() AS n") };
+		attribute_map attributes;
+		ASSERT_TRUE(last->fetch());
+		last->get_attributes(attributes);
+		ASSERT_EQ(rowid, attributes["n"].as_integer());
+
+		KeyRow row;
+		row.set("name", "new");
+		expect_save_warns(row);
+		EXPECT_FALSE(row.attributes_.contains("id"));
+		EXPECT_ANY_THROW(row.destroy());
+		EXPECT_EQ(1, rows("new"));
+	}
+}
+
+TEST_F(SqliteKeyTest, IgnoredInsertThrowsAndKeepsNoKey) {
+	create_rows("INTEGER PRIMARY KEY");
+	insert_raw("1", "neighbor");
+	adapter_->query("CREATE TRIGGER t BEFORE INSERT ON key_rows BEGIN SELECT RAISE(IGNORE); END");
+	expect_key_refused();
+	EXPECT_EQ(0, rows("new"));
+}
+
+TEST_F(SqliteKeyTest, ViewWithATriggerThrowsAfterTheInsert) {
+	adapter_->query("CREATE TABLE key_table (id INTEGER PRIMARY KEY, name TEXT)");
+	adapter_->query("INSERT INTO key_table (name) VALUES ('neighbor')");
+	adapter_->query("CREATE VIEW key_rows AS SELECT id, name FROM key_table");
+	adapter_->query("CREATE TRIGGER t INSTEAD OF INSERT ON key_rows BEGIN "
+					"INSERT INTO key_table (name) VALUES (NEW.name); END");
+	expect_key_refused();
+	EXPECT_EQ(1, rows("new"));
+}
+
+TEST_F(SqliteKeyTest, VirtualTableThrowsAfterTheInsert) {
+	try {
+		adapter_->query("CREATE VIRTUAL TABLE key_rows USING fts5(name)");
+	} catch (const ex::activerecord& e) {
+		ASSERT_TRUE(std::string_view{ e.what() }.contains("no such module")) << e.what();
+		GTEST_SKIP() << e.what();
+	}
+	KeyRow row{ "rowid" };
+	row.set("name", "new");
+	expect_save_warns(row);
+	EXPECT_FALSE(row.attributes_.contains("rowid"));
+}
+
+TEST_F(SqliteKeyTest, KeyColumnMustExist) {
+	create_rows("INTEGER PRIMARY KEY");
+	KeyRow row{ "uid" };
+	row.set("name", "new");
+	expect_throws_with("no such column", [&] { row.save(); });
+	EXPECT_TRUE(row.is_new_record());
+	EXPECT_EQ(0, rows("new"));
+}
+
+TEST_F(SqliteKeyTest, KeyThatLooksLikeADateColumnKeepsItsExactText) {
+	for (const char* key : { "not-a-date", "2026-12-29T10:00:00.5Z" }) {
+		adapter_->query("DROP TABLE IF EXISTS key_rows");
+		adapter_->query(std::format("CREATE TABLE key_rows (made_at TEXT PRIMARY KEY DEFAULT '{}', name TEXT)", key));
+		KeyRow row{ "made_at" };
+		row.set("name", "new");
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ(key, row.get("made_at").as_string());
+		EXPECT_EQ(1, rows("new"));
+		row.set("name", "changed");
+		ASSERT_TRUE(row.save());
+		EXPECT_EQ(1, rows("changed"));
+	}
+}
+
+// ==============================================================================
+// Statements that write run to their end in execute()
+// ==============================================================================
+
+TEST_F(SqliteFileTest, SaveThatFailsToCommitCanBeRepeated) {
+	create_rows("INTEGER PRIMARY KEY");
+	insert_raw("1", "neighbor");
+	insert_raw("2", "neighbor");
+	sqlite_adapter reader{ file_.string() };
+	auto open_read{ reader.query("SELECT id FROM key_rows") }; // its shared lock blocks the commit
+
+	KeyRow row;
+	row.set("name", "new");
+	expect_throws_with("locked", [&] { row.save(); });
+	EXPECT_TRUE(row.is_new_record());
+	open_read.reset();
+	ASSERT_TRUE(row.save());
+	EXPECT_EQ(3, row.get("id").as_integer());
+	EXPECT_EQ(1, rows("new"));
+}
+
+TEST_F(SqliteFileTest, ReturningIsStoredWhileTheStatementIsKept) {
+	create_rows("INTEGER PRIMARY KEY");
+	const auto kept{ adapter_->query("INSERT INTO key_rows (name) VALUES ('new'), ('new') RETURNING id") };
+	sqlite_adapter reader{ file_.string() };
+	const auto stmt{ reader.query("SELECT COUNT(*) AS v FROM key_rows") };
+	attribute_map row;
+	ASSERT_TRUE(stmt->fetch());
+	stmt->get_attributes(row);
+	EXPECT_EQ(2, row.at("v").as_integer());
+	EXPECT_EQ(2U, kept->affected_rows());
+}
+
+TEST_F(SqliteKeyTest, DeferredForeignKey) {
+	adapter_->foreign_keys(true);
+	adapter_->query("CREATE TABLE parents (id INTEGER PRIMARY KEY)");
+	adapter_->query("CREATE TABLE key_rows (id INTEGER PRIMARY KEY, name TEXT, "
+					"parent_id INTEGER REFERENCES parents DEFERRABLE INITIALLY DEFERRED)");
+	KeyRow row;
+	row.set("name", "new");
+	row.set("parent_id", 9);
+	expect_throws_with("FOREIGN KEY", [&] { row.save(); });
+	EXPECT_TRUE(row.is_new_record());
+	EXPECT_EQ(0, rows("new"));
+
+	const std::string sql{ "INSERT INTO key_rows (parent_id) VALUES (9) RETURNING id" };
+	const auto stmt{ adapter_->query("INSERT INTO key_rows (name) VALUES ('good') RETURNING id") };
+	EXPECT_EQ(1, stmt->returned_key().as_integer());
+	expect_throws_with("FOREIGN KEY", [&] { stmt->execute(sql, {}); });
+	for (int i{ 0 }; i < 2; ++i) {
+		expect_throws_with("FOREIGN KEY", [&] { stmt->fetch(); });
+		expect_throws_with("FOREIGN KEY", [&] { stmt->returned_key(); });
+	}
+	attribute_map kept;
+	stmt->get_attributes(kept);
+	EXPECT_TRUE(kept.empty());
+	EXPECT_EQ(0U, stmt->affected_rows());
+
+	stmt->execute("INSERT INTO key_rows (name) VALUES ('good') RETURNING id", {});
+	EXPECT_EQ(2, stmt->returned_key().as_integer());
+	EXPECT_THROW(stmt->execute("NOT SQL", {}), ex::activerecord);
+	EXPECT_THROW(stmt->returned_key(), ex::activerecord);
+	EXPECT_FALSE(stmt->fetch());
+
+	transaction tx;
+	EXPECT_TRUE(row.save());
+	expect_throws_with("FOREIGN KEY", [&] { tx.commit(); });
+}
+
+TEST_F(SqliteKeyTest, RawReturningGivesEveryRow) {
+	create_rows("INTEGER PRIMARY KEY");
+	const auto stmt{ adapter_->query("INSERT INTO key_rows (name) VALUES ('a'), ('2026-13'), ('c') RETURNING id AS n, "
+									 "name AS made_at, id + 10 AS n") };
+	EXPECT_EQ(3U, stmt->affected_rows());
+	EXPECT_THROW(stmt->returned_key(), ex::activerecord);
+	for (int i{ 1 }; i <= 3; ++i) {
+		ASSERT_TRUE(stmt->fetch());
+		attribute_map row;
+		EXPECT_THROW(stmt->get_attributes(row), std::exception); // the text is no date; the rows are stored
+		EXPECT_EQ(2, value("SELECT 2 AS v").as_integer());
+	}
+	EXPECT_FALSE(stmt->fetch());
+	EXPECT_FALSE(stmt->fetch());
+	attribute_map after_the_end;
+	stmt->get_attributes(after_the_end);
+	EXPECT_TRUE(after_the_end.empty());
+	EXPECT_EQ(3, value("SELECT COUNT(*) AS v FROM key_rows").as_integer());
+
+	const auto update{ adapter_->query("UPDATE key_rows SET name = 'x' RETURNING id AS n, name, id + 10 AS n") };
+	attribute_map row;
+	ASSERT_TRUE(update->fetch());
+	update->get_attributes(row);
+	EXPECT_EQ(2U, row.size());
+	EXPECT_EQ(1, row.at("n").as_integer());
+	EXPECT_EQ("x", row.at("name").as_string());
+}
+
+TEST_F(SqliteKeyTest, PragmaThatWritesStillReturnsItsRow) {
+	const auto stmt{ adapter_->query("PRAGMA journal_mode = OFF") };
+	attribute_map row;
+	ASSERT_TRUE(stmt->fetch());
+	stmt->get_attributes(row);
+	EXPECT_EQ("off", row.at("journal_mode").as_string());
+	EXPECT_FALSE(stmt->fetch());
+}
+
+TEST_F(SqliteKeyTest, SelectStillReadsRowByRow) {
+	const auto stmt{ adapter_->query(
+		"SELECT abs(x) AS v FROM (SELECT 1 AS x UNION ALL SELECT -9223372036854775807 - 1)") };
+	EXPECT_TRUE(stmt->fetch());
+	EXPECT_THROW(stmt->fetch(), ex::activerecord);
 }

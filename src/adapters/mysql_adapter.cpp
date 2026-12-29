@@ -85,6 +85,7 @@ void mysql_statement::reset() noexcept {
 	buffers_.clear();
 	num_fields_ = 0;
 	has_result_ = false;
+	truncated_ = false;
 	affected_rows_ = 0;
 }
 
@@ -217,7 +218,9 @@ void mysql_statement::run(const std::string& command, const attribute_vector& va
 
 		// Ask server to compute max_length for each column so we can size buffers better.
 		bool update_max_length{ true }; // MySQL 8 replaced my_bool with bool
-		mysql_stmt_attr_set(stmt_, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_length);
+		if (mysql_stmt_attr_set(stmt_, STMT_ATTR_UPDATE_MAX_LENGTH, &update_max_length)) {
+			fail("MySQL attribute error: ");
+		}
 
 		result_binds_.resize(num_fields_);
 		lengths_.resize(num_fields_, 0UL);
@@ -256,44 +259,21 @@ void mysql_statement::run(const std::string& command, const attribute_vector& va
 }
 
 bool mysql_statement::fetch() {
-	if (!has_result_) {
+	if (!has_result_ && !truncated_) {
 		return false;
 	}
 
-	int result{ mysql_stmt_fetch(stmt_) };
+	const int result{ truncated_ ? MYSQL_DATA_TRUNCATED : mysql_stmt_fetch(stmt_) };
 
 	if (result == 0) {
 		return true; // Row fetched successfully
 	} else if (result == MYSQL_NO_DATA) {
 		return false; // No more rows
 	} else if (result == MYSQL_DATA_TRUNCATED) {
-		// Resize and fetch full column values for truncated fields.
-		for (unsigned int i = 0; i < num_fields_; ++i) {
-			if (lengths_[i] <= result_binds_[i].buffer_length) {
-				continue;
-			}
-
-			unsigned long full_length = lengths_[i];
-			buffers_[i].data.resize(full_length + 1, '\0');
-
-			MYSQL_BIND fetch_bind{};
-			fetch_bind.buffer_type = MYSQL_TYPE_STRING;
-			fetch_bind.buffer = buffers_[i].data.data();
-			fetch_bind.buffer_length = full_length + 1;
-			fetch_bind.length = &full_length;
-			fetch_bind.is_null = buffers_[i].is_null.get();
-
-			if (mysql_stmt_fetch_column(stmt_, &fetch_bind, i, 0) != 0) {
-				std::string error{ "MySQL fetch column error: " };
-				error += mysql_stmt_error(stmt_);
-				throw ex::activerecord(error);
-			}
-
-			// Update bind info (buffer pointer already points to the resized vector)
-			result_binds_[i].buffer_length = full_length + 1;
-			lengths_[i] = full_length;
-		}
-		return true;
+		// run() sizes the buffers from max_length, so every value fits
+		truncated_ = true;
+		has_result_ = false;
+		throw ex::activerecord("MySQL fetch error: a value is longer than the length MySQL reported");
 	} else {
 		std::string error{ "MySQL fetch error: " };
 		error += mysql_stmt_error(stmt_);
@@ -388,6 +368,7 @@ mysql_adapter::mysql_adapter(const std::string& host, const std::string& user, c
 
 mysql_adapter::~mysql_adapter() {
 	if (db_ != nullptr) {
+		*status_ = detail::transaction_status::closed;
 		mysql_close(db_);
 		db_ = nullptr;
 	}

@@ -35,7 +35,7 @@ namespace ar {
 // Helper function to check ODBC return codes. SQLRETURN and SQLSMALLINT are both short; the parameter
 // order follows ODBC's own (return code, handle type, handle).
 // NOLINTNEXTLINE(bugprone-easily-swappable-parameters) -- see comment above; internal helper
-static void check_odbc_error(SQLRETURN ret, SQLSMALLINT handle_type, SQLHANDLE handle, const std::string& context) {
+static void check_odbc_error(SQLRETURN ret, SQLSMALLINT handle_type, SQLHANDLE handle, std::string_view context) {
 	if (ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO) {
 		std::array<SQLCHAR, 6> sql_state{};
 		std::array<SQLCHAR, SQL_MAX_MESSAGE_LENGTH> message{};
@@ -45,7 +45,7 @@ static void check_odbc_error(SQLRETURN ret, SQLSMALLINT handle_type, SQLHANDLE h
 		SQLGetDiagRec(handle_type, handle, 1, sql_state.data(), &native_error, message.data(),
 					  static_cast<SQLSMALLINT>(message.size()), &text_length);
 
-		std::string error{ context + ": " };
+		std::string error{ std::string{ context } + ": " };
 		error += reinterpret_cast<char*>(message.data());
 		error += " (SQLSTATE: " + std::string(reinterpret_cast<char*>(sql_state.data())) + ")";
 
@@ -257,6 +257,13 @@ bool is_insert(std::string_view sql) {
 // mssql_statement implementation
 // ============================================================================
 
+std::size_t detail::mssql_identity::value() const {
+	if (unreadable) {
+		throw ex::activerecord("Reading the new id failed: {}", error.data());
+	}
+	return id;
+}
+
 mssql_statement::mssql_statement(SQLHDBC dbc, std::shared_ptr<detail::transaction_status> status)
 	: statement(), dbc_(dbc), status_(std::move(status)) {
 	SQLRETURN ret{ SQLAllocHandle(SQL_HANDLE_STMT, dbc_, &stmt_) };
@@ -264,13 +271,13 @@ mssql_statement::mssql_statement(SQLHDBC dbc, std::shared_ptr<detail::transactio
 }
 
 mssql_statement::~mssql_statement() {
-	if (stmt_ != nullptr) {
+	if (stmt_ != nullptr && !detail::is_closed(status_)) { // SQLDisconnect has freed it otherwise
 		SQLFreeHandle(SQL_HANDLE_STMT, stmt_);
 		stmt_ = nullptr;
 	}
 }
 
-void mssql_statement::check(short ret, const std::string& context) {
+void mssql_statement::check(short ret, std::string_view context) {
 	if (ret == SQL_ERROR && status_ != nullptr && is_deadlock_victim(stmt_)) {
 		SQLUINTEGER mode{ SQL_AUTOCOMMIT_ON };
 		if (!SQL_SUCCEEDED(read_autocommit(dbc_, mode)) || mode == SQL_AUTOCOMMIT_OFF) {
@@ -386,12 +393,16 @@ void mssql_statement::execute(const std::string& command, const attribute_vector
 }
 
 std::size_t mssql_statement::read_insert_id() {
+	return read_identity().value();
+}
+
+detail::mssql_identity mssql_statement::read_identity() {
 	detail::require_usable(status_);
 	SQLRETURN ret{ SQL_SUCCESS };
 	while (num_columns_ == 0) {
 		ret = SQLMoreResults(stmt_);
 		if (ret == SQL_NO_DATA) {
-			return 0;
+			return {};
 		}
 		check(ret, "SQLMoreResults failed");
 		SQLSMALLINT cols{ 0 };
@@ -399,20 +410,30 @@ std::size_t mssql_statement::read_insert_id() {
 		num_columns_ = static_cast<unsigned short>(cols); // never negative
 	}
 
+	has_data_ = false; // the identity row is consumed here
+	ret = SQLFetch(stmt_);
+	if (ret == SQL_NO_DATA) {
+		return {};
+	}
 	SQLBIGINT id{ 0 };
 	SQLLEN indicator{ 0 };
-	ret = SQLFetch(stmt_);
-	if (ret == SQL_ERROR && is_deadlock_victim(stmt_)) {
-		check(ret, "SQLFetch failed");
-	}
-	if (ret == SQL_SUCCESS || ret == SQL_SUCCESS_WITH_INFO) {
+	if (SQL_SUCCEEDED(ret)) {
 		ret = SQLGetData(stmt_, 1, SQL_C_SBIGINT, &id, 0, &indicator);
 	}
-	has_data_ = false; // the identity row has been consumed
-	if ((ret != SQL_SUCCESS && ret != SQL_SUCCESS_WITH_INFO) || indicator == SQL_NULL_DATA || id <= 0) {
-		return 0;
+	if (!SQL_SUCCEEDED(ret)) {
+		if (is_deadlock_victim(stmt_)) {
+			check(ret, "Reading the new id failed");
+		}
+		detail::mssql_identity unreadable{ .unreadable = true };
+		std::array<SQLCHAR, 6> sql_state{};
+		SQLINTEGER native_error{ 0 };
+		SQLSMALLINT length{ 0 };
+		SQLGetDiagRec(SQL_HANDLE_STMT, stmt_, 1, sql_state.data(), &native_error,
+					  reinterpret_cast<SQLCHAR*>(unreadable.error.data()),
+					  static_cast<SQLSMALLINT>(unreadable.error.size()), &length);
+		return unreadable;
 	}
-	return static_cast<std::size_t>(id);
+	return { .id = indicator == SQL_NULL_DATA || id <= 0 ? std::size_t{ 0 } : static_cast<std::size_t>(id) };
 }
 
 bool mssql_statement::fetch() {
@@ -436,6 +457,9 @@ bool mssql_statement::fetch() {
 void mssql_statement::get_attributes(attribute_map& attributes) {
 	if (!has_data_ || num_columns_ == 0) {
 		return;
+	}
+	if (detail::is_closed(status_)) {
+		detail::require_usable(status_); // unlike a lost transaction, this leaves no row to read
 	}
 
 	for (SQLUSMALLINT i = 1; i <= num_columns_; ++i) {
@@ -573,6 +597,7 @@ void mssql_adapter::connect(const std::string& connection_string) {
 }
 
 mssql_adapter::~mssql_adapter() {
+	*status_ = detail::transaction_status::closed;
 	if (dbc_ != nullptr) {
 		// SQLDisconnect fails while a transaction is open, and the server would keep its locks
 		SQLUINTEGER mode{ SQL_AUTOCOMMIT_OFF };
@@ -595,8 +620,10 @@ std::unique_ptr<statement> mssql_adapter::query(const std::string& sql, const at
 		// Read the new identity in the same batch: SCOPE_IDENTITY() is NULL in a later batch because
 		// the prepared INSERT is its own scope, and @@IDENTITY would return an identity inserted by
 		// a trigger instead of this row's.
+		detail::require_usable(status_); // a refused INSERT keeps the last id
+		last_identity_ = {};
 		stmt->execute(sql + ";\nSELECT CAST(SCOPE_IDENTITY() AS BIGINT)", values);
-		last_insert_id_ = stmt->read_insert_id();
+		last_identity_ = stmt->read_identity();
 	} else {
 		stmt->execute(sql, values);
 	}
@@ -623,7 +650,7 @@ void mssql_adapter::limit(std::string& sql, std::int64_t offset, std::int64_t li
 }
 
 std::size_t mssql_adapter::insert_id() const {
-	return last_insert_id_;
+	return last_identity_.value();
 }
 
 // ODBC transaction control: T-SQL BEGIN TRANSACTION inside a prepared statement unbalances @@TRANCOUNT

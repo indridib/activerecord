@@ -254,7 +254,7 @@ for (const User& user : ar::query<User>().where("active = ?", true)) {
 }
 ```
 
-A query built in the loop header, as above, lives until the loop ends; so does one stored in a view pipeline. Chaining on a temporary query returns the query itself by value, while chaining on a named query returns a reference to it.
+A query built in the loop header, as above, lives until the loop ends; so does one stored in a view pipeline. Chaining on a temporary query returns the query itself by value, while chaining on a named query returns a reference to it. `std::move(q).order("id")` counts as a temporary: it moves the query out of `q`, so use the returned query and not `q`.
 
 Breaking out of the loop stops building models (and, on SQLite and MS-SQL, stops fetching rows):
 

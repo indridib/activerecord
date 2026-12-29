@@ -303,7 +303,7 @@ A value never wraps silently between a member and the database:
 - **Writing** a `std::uint64_t` (or an enum with that underlying type) above `INT64_MAX` throws `ar::ex::activerecord` before the save sends its SQL. The check runs when members are copied to attributes, so `is_valid()` and `is_invalid()` can throw it too.
 - **Enums** are checked against their underlying type, not against their enumerators; give an enum a fixed underlying type. An enum with a `bool` underlying type reads 0 as `false` and any other value as `true`.
 - **A generated id that does not fit** the primary key member, for example an `int` key past 2,147,483,647: the row is inserted and kept unless your transaction rolls back, the record counts as persisted, `save()` throws, and `after_create` / `after_save` do not run. The object is only partly updated, so discard it. Loading the row into the same model throws again; read it with a model whose key is `std::int64_t`, or with the classic `ar::model`. An id above `INT64_MAX` (an `UNSIGNED BIGINT` key on MySQL) makes `save()` throw the same way, for both model styles.
-- **A key member of the wrong kind (PostgreSQL):** `save()` compares the member with the key the INSERT returned and throws if they differ, for example for an integer member with a `UUID` or `TEXT` key, or a `std::string` member with a `BIGSERIAL` key. The row is stored (unless its transaction is rolled back), so do not repeat the save; discard the object. Use `std::string` for `UUID` and `TEXT` keys, also when a `TEXT` key is filled from a sequence. See [Keys of new rows](adapters.md#keys-of-new-rows).
+- **A key member of the wrong kind (PostgreSQL and SQLite):** `save()` compares the member with the key the INSERT returned and throws if they differ, for example for an integer member with a `UUID` or `TEXT` key, or a `std::string` member with a `BIGSERIAL` or `INTEGER PRIMARY KEY` key. The row is stored (unless its transaction is rolled back), so do not repeat the save; discard the object. Use `std::string` for `UUID` and `TEXT` keys, also when a `TEXT` key is filled from a sequence. See Keys of new rows on [PostgreSQL](adapters.md#keys-of-new-rows) and [SQLite](adapters.md#keys-of-new-rows-on-sqlite).
 
 ### Creating Tables
 
@@ -542,7 +542,7 @@ user.save();  // throws ex::readonly
 
 This prevents accidental primary key corruption. On a new (unsaved) record the check does not apply, but the primary key is not written either: the insert leaves it out, and the record takes the key the database generates.
 
-**Do not set the key of a new record yourself.** If the database reports no generated key, for example for a MySQL table without `AUTO_INCREMENT`, the record keeps the key you set even if the inserted row has a different key, and a later `save()` or `destroy()` can reach another row. Discard such a record. PostgreSQL is not affected: the insert returns the key.
+**Do not set the key of a new record yourself.** If the database reports no generated key, for example for a MySQL table without `AUTO_INCREMENT`, the record keeps the key you set even if the inserted row has a different key, and a later `save()` or `destroy()` can reach another row. Discard such a record. PostgreSQL and SQLite are not affected: the insert returns the key.
 
 ---
 

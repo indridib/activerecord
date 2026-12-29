@@ -711,3 +711,30 @@ TEST_F(TypedModelTest, ReturnedKeyThatTheMemberCannotHoldThrowsBeforeTheHooks) {
 	EXPECT_EQ(0, no_key.success_hooks);
 	EXPECT_THROW(no_key.save(), ex::readonly);
 }
+
+TEST_F(TypedModelTest, InsertIdThatCannotBeReadThrowsBeforeTheHooks) {
+	class throwing_connection : public typed_test_connection {
+	  public:
+		explicit throwing_connection(bool standard) : standard_(standard) {}
+
+		std::size_t insert_id() const override {
+			if (standard_) {
+				throw ex::activerecord("no id");
+			}
+			throw 1; // a custom adapter may throw anything
+		}
+
+	  private:
+		bool standard_{ true };
+	};
+	for (const bool standard : { true, false }) {
+		config::instance().set_connections({ { "default", std::make_shared<throwing_connection>(standard) } },
+										   "default");
+		typed_hooked row;
+		row.name = "Ann";
+		EXPECT_THROW(row.save(), ex::activerecord);
+		EXPECT_EQ(0, row.success_hooks);
+		EXPECT_FALSE(row.is_new_record());
+		EXPECT_THROW(row.save(), ex::readonly);
+	}
+}

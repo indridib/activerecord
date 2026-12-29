@@ -33,12 +33,18 @@ enum class fk_action : std::uint8_t;
 class transaction;
 
 namespace detail {
-/** State a built-in adapter shares with its statements after a transaction ended unexpectedly. */
+/** State a built-in adapter shares with its statements. */
 enum class transaction_status : std::uint8_t {
 	usable,
-	rolled_back, // the server rolled back the open transaction
-	reset_failed // SQL Server: the transaction ended, but autocommit could not be turned on again
+	rolled_back,  // the server rolled back the open transaction
+	reset_failed, // SQL Server: the transaction ended, but autocommit could not be turned on again
+	closed		  // the adapter was destroyed, whether or not its rollback and disconnect succeeded
 };
+
+/** Whether the adapter behind this status was destroyed. A null status counts as open. */
+inline bool is_closed(const std::shared_ptr<transaction_status>& status) noexcept {
+	return status != nullptr && *status == transaction_status::closed;
+}
 
 /** Throws ex::activerecord unless the connection is usable. A null status never blocks. */
 inline void require_usable(const std::shared_ptr<transaction_status>& status) {
@@ -47,6 +53,9 @@ inline void require_usable(const std::shared_ptr<transaction_status>& status) {
 	}
 	if (*status == transaction_status::rolled_back) {
 		throw ex::activerecord("The server rolled back this transaction; call rollback() before using the connection");
+	}
+	if (*status == transaction_status::closed) {
+		throw ex::activerecord("The connection of this statement is closed");
 	}
 	throw ex::activerecord("The connection could not leave transaction mode. The finished transaction must not be "
 						   "repeated; call rollback() or discard the connection");

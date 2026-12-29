@@ -12,6 +12,11 @@
 
 #include <activerecord/activerecord.h>
 #include <activerecord/connection.h>
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <string>
+#include <string_view>
 
 // Forward declarations for ODBC types (actual header included in .cpp). Both the Windows SDK and
 // unixODBC define these handles as void*, so these redeclarations are identical to theirs.
@@ -21,6 +26,17 @@ using SQLHDBC = void*;
 using SQLHSTMT = void*;
 
 namespace ar {
+
+namespace detail {
+/** What an INSERT gave for its identity. Holds no heap memory: once the row is stored, nothing here may fail. */
+struct mssql_identity {
+	std::size_t id{ 0 }; // 0 if there is none
+	bool unreadable{ false };
+	std::array<char, 512> error{}; // the driver's message if unreadable
+
+	std::size_t value() const; // Throws if unreadable
+};
+} // namespace detail
 
 /**
  * MS-SQL statement class using ODBC
@@ -42,7 +58,10 @@ class mssql_statement : public statement {
 	std::size_t read_insert_id();
 
   private:
-	void check(short ret, const std::string& context);								 // SQLRETURN; throws on an error
+	friend class mssql_adapter;
+
+	detail::mssql_identity read_identity();			 // Throws only if the INSERT itself failed
+	void check(short ret, std::string_view context); // SQLRETURN; throws on an error
 	static attribute field_as_attribute(SQLHSTMT stmt, unsigned short column_index); // SQLUSMALLINT
 
 	SQLHDBC dbc_{ nullptr }; // Non-owning pointer to database connection
@@ -93,9 +112,9 @@ class mssql_adapter : public connection {
 	void connect(const std::string& connection_string);
 	void end_transaction(short completion); // SQLSMALLINT
 
-	SQLHENV env_{ nullptr };		  // ODBC environment handle
-	SQLHDBC dbc_{ nullptr };		  // ODBC connection handle
-	std::size_t last_insert_id_{ 0 }; // Identity of the row inserted by the last INSERT via query()
+	SQLHENV env_{ nullptr };				 // ODBC environment handle
+	SQLHDBC dbc_{ nullptr };				 // ODBC connection handle
+	detail::mssql_identity last_identity_{}; // From the last INSERT via query()
 	std::shared_ptr<detail::transaction_status> status_{ std::make_shared<detail::transaction_status>() };
 };
 

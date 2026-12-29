@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 namespace ar {
 
@@ -208,7 +209,8 @@ attribute numeric_key(std::string_view text) {
 // postgres_statement implementation
 // ============================================================================
 
-postgres_statement::postgres_statement(PGconn* db) : statement(), db_(db) {}
+postgres_statement::postgres_statement(PGconn* db, std::shared_ptr<detail::transaction_status> status)
+	: statement(), db_(db), status_(std::move(status)) {}
 
 postgres_statement::~postgres_statement() {
 	reset();
@@ -224,6 +226,7 @@ void postgres_statement::reset() noexcept {
 }
 
 void postgres_statement::execute(const std::string& command, const attribute_vector& values) {
+	detail::require_usable(status_);
 	reset();
 	if (values.empty()) {
 		result_ = PQexec(db_, command.c_str());
@@ -419,13 +422,14 @@ postgres_adapter::postgres_adapter(const std::string& host, const std::string& u
 
 postgres_adapter::~postgres_adapter() {
 	if (db_ != nullptr) {
+		*status_ = detail::transaction_status::closed;
 		PQfinish(db_);
 		db_ = nullptr;
 	}
 }
 
 std::unique_ptr<statement> postgres_adapter::query(const std::string& sql, const attribute_vector& values) {
-	auto stmt{ std::make_unique<postgres_statement>(db_) };
+	auto stmt{ std::make_unique<postgres_statement>(db_, status_) };
 	stmt->execute(sql, values);
 	return stmt;
 }

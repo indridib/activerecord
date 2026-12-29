@@ -48,12 +48,30 @@ sqlite://windows(c*/path/to/file.db)
 
 ### Notes
 
+- Requires SQLite 3.35 (March 2021) or later; vcpkg installs a newer one.
 - Stores datetime values as INTEGER (Unix timestamps).
 - Empty inserts use `DEFAULT VALUES`.
 - No username/password — authentication parameters are ignored.
 - SQLite does not enforce declared column types: the `TEXT` column created for `.limit(n)` accepts longer strings, and `NUMERIC(p,s)` (from `.decimal(p, s)`) neither rounds to the scale nor stores exact decimals.
 - SQLite does not always parse floating-point numbers in SQL text exactly: a column `DEFAULT` with an extreme exponent (e.g. `1e-300`) can be stored one unit in the last place off. Values written through the library are bound, not written as text, and keep full precision.
 - Foreign keys are not enforced unless you turn them on: `adapter->foreign_keys(true)`, or `?foreign_keys=on` in the URL. It runs `PRAGMA foreign_keys = ON` and checks that it took effect. Inside a transaction SQLite ignores the PRAGMA, so trying to change the setting there throws. `enforces_foreign_keys()` reports the current setting.
+
+#### Keys of new rows on SQLite
+
+A model's INSERT ends with ``RETURNING `id` `` (its primary key name), so the record gets the key of its own row: an integer, a double or the exact text, as SQLite stores it. This also works for keys that are not the rowid, such as `TEXT PRIMARY KEY DEFAULT (...)`, `INT PRIMARY KEY` and tables `WITHOUT ROWID`.
+
+- **`save()` throws if no usable key comes back.** The row may already be stored, so do not simply repeat the save; the record counts as persisted but has no key, so discard it. `after_create` and `after_save` do not run. This happens with:
+  - `id INT PRIMARY KEY` (or another type) without a default: SQLite stores a NULL key. Declare it `INTEGER PRIMARY KEY`, which SQLite fills in.
+  - a trigger that ignores the row (`RAISE(IGNORE)`), a view with an `INSTEAD OF` trigger, and virtual tables such as FTS5.
+  - a BLOB key, a text key with a NUL byte, and the integer key -1, which is what virtual tables report.
+- A model without a primary key name (`model("notes", "")`) or raw SQL works in these cases, but then nothing tells you that a trigger ignored the row.
+- **The key column must exist** under the model's primary key name.
+- **Triggers:** the record does not notice an `AFTER INSERT` trigger that changes the key, or deletes or replaces the row.
+- **Raw SQL:** `insert_id()` returns the rowid, which is the key only for an `INTEGER PRIMARY KEY`. For other keys use `RETURNING`. A statement that writes is finished when `query()` returns, and the rows of its `RETURNING` clause stay in memory until the statement runs again or is destroyed. Call `fetch()` before you read each row. Errors come from:
+  - `query()`: running the statement, and outside a transaction also its commit. Usually nothing was stored, but not always: `INSERT OR FAIL` keeps the rows before the one that failed. Check before you repeat the write.
+  - `fetch()` and `returned_key()`: the statement ran, but its rows could not be copied (out of memory). The change is made, so do not repeat it.
+  - `get_attributes()`: a value could not be converted, such as text that is no date. The change is made here too.
+  - `commit()`: inside a transaction, a deferred foreign key.
 
 ---
 
@@ -188,6 +206,7 @@ mssql://sa:password@localhost:1433/mydb
 ### Notes
 
 - Uses ODBC.
+- If the id of a new row cannot be read, `query()` succeeds, because the row is stored, and `insert_id()` throws, each time until the next INSERT is tried, also if that one fails. `save()` then throws and says that the row may already be stored. An INSERT refused because the transaction was lost changes nothing here.
 - Pagination uses `OFFSET ... ROWS FETCH NEXT ... ROWS ONLY` syntax (requires ORDER BY). A query with a limit or offset and no `order()` gets `ORDER BY (SELECT 0)`, or `ORDER BY 1` with `distinct()`. `last()` without `order()` sorts by the primary key, which SQL Server rejects with `distinct()` unless the key is selected: add an `order()` on a selected column. Code that calls the adapter's `limit()` directly must add its own `ORDER BY` first.
 - **Unicode:** string values are sent and read as UTF-16, converted from and to the library's UTF-8. A string parameter that is not valid UTF-8 throws `ar::ex::activerecord` before the statement runs. Reading never fails on stored text: a lone UTF-16 surrogate reads as U+FFFD.
 - Tables created by the library use `NVARCHAR(n)` and `NVARCHAR(MAX)`; `n` counts UTF-16 units, so an emoji takes two. The column gets the database's collation. `LEN` and `SUBSTRING` count a character outside the Basic Multilingual Plane (such as an emoji) as one only under a supplementary-character-aware collation (`_SC`, or a version 140 collation), otherwise as two.
@@ -212,9 +231,11 @@ Most differences are handled internally by the library. For reference:
 
 Dates are stored as integers on every adapter; see [Database Storage and Time Zones](attributes.md#database-storage-and-time-zones) for reading native columns and for time zones.
 
-A custom adapter can return the key from the INSERT itself: override `connection::insert_returning_sql()` to give the clause, and `statement::returned_key()` to read the key. Without them, models call `insert_id()`. An adapter that derives from `postgres_adapter` and wraps its statements in a class of its own must forward `returned_key()` to the wrapped statement; otherwise `save()` of a new record throws after the row is inserted. Rebuild custom adapters when you update the library.
+A custom adapter can return the key from the INSERT itself: override `connection::insert_returning_sql()` to give the clause, and `statement::returned_key()` to read the key. Without them, models call `insert_id()`. An adapter that derives from `postgres_adapter` or `sqlite_adapter` and wraps its statements in a class of its own must forward `returned_key()` to the wrapped statement; otherwise `save()` of a new record throws after the row is inserted. One that wraps a whole connection should forward `insert_returning_sql()` too. If `insert_id()` throws, `save()` reports that the row may already be stored, and the record has no key. Rebuild custom adapters when you update the library.
 
 A custom adapter reports UPDATE/DELETE support through `accepts_limit_and_order_for_update_and_delete()`, which is `false` by default. Then a `limit()` on `delete_all()` throws instead of being dropped, so a bounded delete can never remove every matching row.
+
+A statement you keep cannot run again after its adapter is destroyed: `execute()` throws. Rows it has already received can still be read, except on SQL Server, where they are read from the server one at a time.
 
 The query builder generates adapter-appropriate SQL for pagination. You don't need to handle these differences in your code.
 

@@ -58,6 +58,7 @@ class mysql_statement : public statement {
 	std::vector<bind_buffer> buffers_{};   // Buffers for result data (RAII)
 	unsigned int num_fields_{ 0 };		   // Number of result fields
 	bool has_result_{ false };			   // Whether statement has results
+	bool truncated_{ false };			   // A value did not fit its buffer; every later fetch() throws
 	std::size_t affected_rows_{ 0 };	   // Rows affected by last execute
 };
 

@@ -276,6 +276,71 @@ TEST_P(DatabaseAdapterTest, StatementThatFailsWhenExecutedAgainKeepsNothing) {
 }
 
 // ==============================================================================
+// Statements that outlive their adapter
+// ==============================================================================
+
+namespace {
+
+void expect_closed(statement& stmt) {
+	try {
+		stmt.execute("SELECT 3 AS n", {});
+		ADD_FAILURE() << "execute() must throw";
+	} catch (const ex::activerecord& e) {
+		EXPECT_STREQ(e.what(), "The connection of this statement is closed");
+	}
+}
+
+} // namespace
+
+TEST_P(DatabaseAdapterTest, StatementCannotRunAfterItsAdapterIsGone) {
+	const std::string sql{ "SELECT 1 AS n UNION ALL SELECT 2" };
+	for (const bool in_transaction : { false, true }) {
+		auto conn{ create_connection(adapter_type()) };
+		if (in_transaction) {
+			conn->begin_transaction();
+		}
+		const auto stmt{ conn->query(sql) };
+		EXPECT_TRUE(stmt->fetch());
+		conn.reset();
+		expect_closed(*stmt);
+		attribute_map row;
+		if (adapter_type() == AdapterType::MSSQL) { // its rows are still on the server
+			EXPECT_THROW(stmt->get_attributes(row), ex::activerecord);
+			EXPECT_THROW(stmt->fetch(), ex::activerecord);
+			continue;
+		}
+		stmt->get_attributes(row);
+		EXPECT_EQ(1, row["n"].as_integer());
+		row.clear();
+		EXPECT_TRUE(stmt->fetch());
+		stmt->get_attributes(row);
+		EXPECT_EQ(2, row["n"].as_integer());
+		EXPECT_FALSE(stmt->fetch());
+		expect_closed(*stmt);
+	}
+}
+
+TEST_P(DatabaseAdapterTest, UnreadStatementMayBeDestroyedAfterItsAdapter) {
+	for (const bool in_transaction : { false, true }) {
+		auto conn{ create_connection(adapter_type()) };
+		if (in_transaction) {
+			conn->begin_transaction();
+		}
+		auto stmt{ conn->query("SELECT 1 AS n UNION ALL SELECT 2") };
+		conn.reset();
+		EXPECT_NO_FATAL_FAILURE(stmt.reset());
+	}
+}
+
+TEST_P(DatabaseAdapterTest, FailedStatementCannotRunAfterItsAdapterIsGone) {
+	auto conn{ create_connection(adapter_type()) };
+	const auto stmt{ conn->query("SELECT 1 AS n") };
+	EXPECT_THROW(stmt->execute("NOT SQL", {}), ex::activerecord);
+	conn.reset();
+	expect_closed(*stmt);
+}
+
+// ==============================================================================
 // Adapters and statements own driver handles, so they must not be copied
 // ==============================================================================
 
@@ -345,6 +410,64 @@ TEST_F(MssqlInsertIdTest, IgnoresTriggerIdentity) {
 	ASSERT_EQ(1, users.size());
 	EXPECT_EQ(users[0]["id"].as_integer(), user["id"].as_integer());
 	EXPECT_LT(user["id"].as_integer(), 100); // not the users_audit identity
+}
+
+TEST_F(MssqlInsertIdTest, UnreadableIdThrowsUntilTheNextInsert) {
+	adapter_->query("DROP TABLE IF EXISTS id_rows");
+	adapter_->query("DROP TABLE IF EXISTS plain_rows");
+	adapter_->query("CREATE TABLE id_rows (id INT IDENTITY PRIMARY KEY, name VARCHAR(20) NOT NULL)");
+	adapter_->query("CREATE TABLE plain_rows (name VARCHAR(20))");
+	const auto count = [this] {
+		const auto stmt{ adapter_->query("SELECT COUNT(*) AS n, MAX(id) AS last_id FROM id_rows") };
+		attribute_map row;
+		EXPECT_TRUE(stmt->fetch());
+		stmt->get_attributes(row);
+		return row;
+	};
+	const auto make_unreadable = [this] { // the first result is the text, which is not a number
+		adapter_->query("INSERT INTO id_rows (name) OUTPUT INSERTED.name VALUES ('abc')");
+	};
+
+	make_unreadable();
+	EXPECT_THROW(adapter_->insert_id(), ex::activerecord);
+	EXPECT_EQ(1, count()["n"].as_integer());
+	EXPECT_THROW(adapter_->insert_id(), ex::activerecord);
+
+	EXPECT_THROW(adapter_->query("INSERT INTO id_rows (name) VALUES (NULL)"), ex::activerecord);
+	EXPECT_EQ(0U, adapter_->insert_id());
+
+	make_unreadable();
+	adapter_->query("INSERT INTO id_rows (name) VALUES ('good')");
+	EXPECT_LT(0U, adapter_->insert_id());
+	EXPECT_EQ(count()["last_id"].as_integer(), static_cast<std::int64_t>(adapter_->insert_id()));
+
+	EXPECT_THROW(adapter_->query("INSERT INTO id_rows (name) VALUES (NULL)"), ex::activerecord);
+	EXPECT_EQ(0U, adapter_->insert_id());
+
+	make_unreadable();
+	adapter_->query("INSERT INTO plain_rows (name) VALUES ('no identity')");
+	EXPECT_EQ(0U, adapter_->insert_id());
+
+	adapter_->query("DROP TABLE id_rows");
+	adapter_->query("DROP TABLE plain_rows");
+}
+
+TEST_F(MssqlInsertIdTest, IdCannotBeReadAfterTheAdapterIsGone) {
+	auto conn{ create_connection(AdapterType::MSSQL) };
+	const auto stmt{ conn->query("SELECT 1 AS n") };
+	conn.reset();
+	EXPECT_THROW(dynamic_cast<mssql_statement&>(*stmt).read_insert_id(), ex::activerecord);
+}
+
+TEST_F(MssqlInsertIdTest, StatementReadsAnIdOrThrows) {
+	const auto read = [this](const char* sql) {
+		const auto stmt{ adapter_->query(sql) };
+		const std::size_t id = dynamic_cast<mssql_statement&>(*stmt).read_insert_id();
+		return id;
+	};
+	EXPECT_EQ(7U, read("SELECT CAST(7 AS BIGINT)"));
+	EXPECT_EQ(0U, read("SELECT CAST(NULL AS BIGINT)"));
+	EXPECT_THROW(read("SELECT 'abc'"), ex::activerecord);
 }
 #endif
 
