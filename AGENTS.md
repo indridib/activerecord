@@ -18,13 +18,23 @@ This file holds durable working agreements: preferences, conventions, contracts,
 - Avoid over-engineering or premature optimization
 - Only add complexity when clearly justified (YAGNI)
 - "Three lines of code is better than a premature abstraction"
-- We don't like warnings in our compiled code
+- Checks fail loudly: compiler warnings, clang-tidy findings and exceeded size budgets are errors.
+- Leave to the database what it enforces reliably, and keep its error message. Check in the library what the database cannot see, accepts silently or reports too late, and what the documentation promises.
 
 ### Forward-Looking
 - Move to a newer C++ standard whenever its features bring real benefits; don't let backward compatibility hold us back.
 - Require the standard the library actually uses (currently C++23), not an older one for compatibility.
 - Prepare for upcoming features (C++26 reflection)
 - Don't be stuck in the past
+
+### Follow PHP ActiveRecord and Rails
+- Before designing or changing behavior that users see, check what PHP ActiveRecord and Rails do, and why.
+- Depart from them when it gives a better design, and state the reason. When the two disagree, choose what suits C++ ownership, safety and compatibility.
+
+### Easy to Use
+- The library is there to make databases easier to use, not to enforce strict typing.
+- Prefer lossless conversions. Allow documented ones with a defined meaning, such as zero to false, nonzero to true, and bool to 0 or 1. Reject other conversions that lose data or make no sense.
+- Give conversions the same meaning on every supported database, and test it.
 
 ## C++ coding guidelines
 - In the library, name non-public data members with an underscore suffix, e.g. `config_` (examples and tests may differ).
@@ -260,7 +270,18 @@ These are correctness contracts and should be treated as non-negotiable:
 
 ---
 
+## Commits and Changelog
+
+- Write commit messages, the changelog and docs for people who use the library: what changed and why. Don't refer to internal plans or reviews.
+- Keep the changelog short, but never leave out a risk when upgrading.
+
+---
+
 ## Testing Best Practices
+
+### Failure Paths
+- Test what happens after a failure, not only the failure. Check the database, the object, and the next operation the documentation allows, for example a corrected save after a rejected one.
+- When fixing a bug, look for the same mistake in the other adapters, the other model style and similar functions. Cover every affected place; one parameterized test may do it.
 
 ### GoogleTest Integration
 - Tests use GoogleTest with FetchContent (automatic download)
