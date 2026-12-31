@@ -2,7 +2,7 @@
 
 Recurring checks that keep the codebase warning-free and free of memory and undefined-behavior errors. Run them all before a release and after any change to build flags, compilers, or low-level code (adapters, `attribute`, `datetime`).
 
-This implements the project rule "We don't like warnings in our compiled code" ([AGENTS.md](../AGENTS.md#core-principle-simplicity-first)). Compiler warnings are errors in every build (`/WX`, `-Werror` in [cmake/Warnings.cmake](../cmake/Warnings.cmake)), and so are clang-tidy findings (`WarningsAsErrors: '*'` in [.clang-tidy](../.clang-tidy)). A new warning fails the build instead of accumulating.
+This implements the project rule "Checks fail loudly" ([AGENTS.md](../AGENTS.md#core-principle-simplicity-first)). Compiler warnings are errors in every build (`/WX`, `-Werror` in [cmake/Warnings.cmake](../cmake/Warnings.cmake)), and so are clang-tidy findings (`WarningsAsErrors: '*'` in [.clang-tidy](../.clang-tidy)). A new warning fails the build instead of accumulating.
 
 ## Checks
 
@@ -68,6 +68,8 @@ sqlcmd -S localhost,1433 -U test -P test -d test_db -C -Q "SELECT 1"
 ```
 
 `CHECK_POLICY = OFF` is required because Windows password policy rejects `test`. The server listens on all interfaces; Windows Firewall blocks port 1433 from other machines unless a rule allows it.
+
+**One test run per database server at a time.** The integration tests share table names, so two runs against the same server, for example from WSL and Windows, break each other. The SQLite tests use fixed file names in the temporary directory, so parallel runs on one machine each need their own `TMPDIR` (`TEMP` on Windows).
 
 ## Commands
 
@@ -390,7 +392,7 @@ _None._
 
 - Sanitizers run only on Linux/Clang. MSVC builds are compiled but not sanitized.
 - MS-SQL is built and tested only on Windows (MSVC); MySQL and PostgreSQL on Linux and Windows. clang-tidy analyzes the MS-SQL adapter only in its Linux (unixODBC) preprocessor view (check 4); it is not analyzed as MSVC compiles it, and it does not run under the sanitizers.
-- The integration suites (`adapter_tests.cpp`, `database_operations_test.cpp`, `datetime_integration_test.cpp`) run on every enabled adapter. Still SQLite-only: `sqlite_adapter_test.cpp` (SQLite-specific behavior) and `QueryBuilderSqlTest` (asserts generated SQL text, which differs per adapter). MS-SQL-only: `mssql_unicode_test.cpp` (UTF-16 binding and reading).
+- The `AllAdapters/*` integration tests run on every enabled adapter. SQLite-only: `sqlite_adapter_test.cpp` (SQLite-specific behavior) and `QueryBuilderSqlTest` (asserts generated SQL text, which differs per adapter). MS-SQL-only: `mssql_unicode_test.cpp` (UTF-16 binding and reading) and `MssqlInsertIdTest`.
 - `ar::datetime` is always written as a Unix timestamp (INTEGER/BIGINT columns). Reading native DATETIME/TIMESTAMP columns is tested on every adapter; on MySQL, PostgreSQL and MS-SQL, writing to them is not supported or tested (backlog). SQLite has no native date/time type, so a DATETIME-declared column simply stores the integer.
-- `ModelSizeTest.BaseModelSize` pins `sizeof(model)` exactly per standard library (MSVC Release/Debug, libstdc++). Any growth fails on purpose; if it is intended, update the budget in [tests/unit/model_size_test.cpp](../tests/unit/model_size_test.cpp).
+- `ModelSizeTest.BaseModelSize` sets an upper limit for `sizeof(model)` per standard library (MSVC Release/Debug, libstdc++), equal to its current size. Any growth fails on purpose; if it is intended, update the budget in [tests/unit/model_size_test.cpp](../tests/unit/model_size_test.cpp).
 - Clang 18 (Ubuntu 24.04 default) cannot use libstdc++ 14's `<expected>`. If the project adopts `std::expected`, install `clang-20` and use it for checks 3-5.
